@@ -273,13 +273,19 @@ def track_record(scores, name):
 # ---------------------------------------------------------------- collect
 
 def collect(years, members=None, since=None, out_dir=REPORTS, offline_index=None,
-            text_dir=None, pdf_dir="trader/state/ptr-pdfs", limit=None):
+            text_dir=None, pdf_dir="trader/state/ptr-pdfs", limit=None, pause=1.0,
+            progress=None):
+    """Save each PTR once as JSON. Resumable: files already saved are skipped."""
+    import time
     ptr = _load(os.path.join(HERE, "ptr.py"), "trader_ptr")
     os.makedirs(out_dir, exist_ok=True)
     saved, have, unread = [], 0, []
     for year in years:
         rows = ptr.select(ptr.load_index(year, offline_index), members, "P", since)
-        for r in rows[:limit] if limit else rows:
+        rows = rows[:limit] if limit else rows
+        for i, r in enumerate(rows):
+            if progress and i and i % 25 == 0:
+                progress("%d: %d of %d filings looked at, %d saved so far" % (year, i, len(rows), len(saved)))
             path = os.path.join(out_dir, "%s.json" % r["doc_id"])
             if os.path.exists(path):
                 have += 1
@@ -293,6 +299,9 @@ def collect(years, members=None, since=None, out_dir=REPORTS, offline_index=None
                     with open(txt, encoding="utf-8", errors="replace") as fh:
                         report = ptr.parse_ptr_text(fh.read(), filed=r["filed"])
                 else:
+                    fresh = not os.path.isfile(os.path.join(pdf_dir, "%s.pdf" % r["doc_id"]))
+                    if fresh and pause:
+                        time.sleep(pause)  # be polite to the House Clerk's server
                     _pdf, report = ptr._fetch_and_read(r["doc_id"], r["year"], pdf_dir, r["filed"])
                     if report is None:
                         unread.append(r["doc_id"])
@@ -358,6 +367,7 @@ def _parser():
     p.add_argument("--pdf-dir", default="trader/state/ptr-pdfs")
     p.add_argument("--offline", metavar="FILE", help="a saved <YEAR>FD.zip or .xml")
     p.add_argument("--text-dir", metavar="DIR", help="read <DocID>.txt (pdftotext output) here")
+    p.add_argument("--pause", type=float, default=1.0, help="seconds between downloads (default 1)")
 
     p = sub.add_parser("score", help="the track-record table")
     p.add_argument("reports", nargs="*", default=[os.path.join(REPORTS, "*.json")])
@@ -408,7 +418,8 @@ def main(argv=None):
 def _run(a):
     if a.cmd == "collect":
         saved, have, unread = collect(a.year, a.member, a.since, a.out, a.offline, a.text_dir,
-                                      a.pdf_dir, a.limit)
+                                      a.pdf_dir, a.limit, a.pause,
+                                      progress=lambda m: print(m, flush=True))
         print("%d PTR(s) saved to %s, %d already there." % (len(saved), a.out, have))
         if unread:
             print("Not read (%d): %s. Without pdftotext, install poppler or have Claude read "
