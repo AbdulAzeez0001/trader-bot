@@ -92,9 +92,20 @@ What it says:
 Caveats: three years, 23 filers, one split date. Tickers with no price
 history (one here) are dropped. 13Fs show long US stocks only, 45 days late.
 
-## 4. Congress ranking, every House member
+## 4. Congress ranking, House and Senate
 
-Pending: about 1,460 PTRs from 2024 to 2026 are being collected.
+Data: 1,909 reports filed from January 2024 to December 2026 (1,461 House, 448 Senate), 11,644 trades. Each disclosed purchase is held 90 days from the day after its report was filed and compared with SPY. A trade repeated in an amendment counts once.
+
+6,471 trades were scored. Of the members with at least 5 reports, the `proven` grade (t of 2 or more) went to one: Sen. Markwayne Mullin, +2.6 points per trade over 171 trades in 22 reports. Ten more were `promising`. Nancy Pelosi scored -10.0 points per trade over 22 trades, `no edge`.
+
+Fair test: members are ranked only on trades filed up to a cutoff, then followed on trades filed at least three months later, so that no training trade's 90 days overlap the test.
+
+| ranked on trades filed up to | followed from | every member | proven or promising | top 5 | rank correlation |
+| --- | --- | --- | --- | --- | --- |
+| 2025-03-31 | 2025-07-01 | -0.2 pts (3,702 trades) | +3.9 pts (3 members, 154 trades) | +2.3 pts | -0.03 (14 members) |
+| 2025-09-30 | 2026-01-01 | -1.0 pts (1,734 trades) | +1.3 pts (5 members, 108 trades) | +1.3 pts | 0.30 (20 members) |
+
+Points are per trade vs SPY. Mullin stayed positive in both tests (+1.3 and +1.5). The members picked beat the average member in both splits, but by small amounts on few trades, and the rank correlation is weak, so this is a hint, not an edge. Following every member's purchases lost to SPY.
 
 ## Bugs real data exposed (all fixed)
 
