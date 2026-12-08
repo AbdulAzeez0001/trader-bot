@@ -246,6 +246,7 @@ def company_trades(fetcher, cik, since=None, limit=40, notes=None):
                                  ticker=doc["issuer"]["ticker"], company=doc["issuer"]["name"],
                                  filed=f["filed"], accession=f["accession"], form=f["form"],
                                  url=url))
+    rows.sort(key=lambda r: (r["date"] or "", r["filed"]), reverse=True)
     return sub.get("name"), rows
 
 

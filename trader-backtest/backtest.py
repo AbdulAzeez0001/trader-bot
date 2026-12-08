@@ -514,7 +514,7 @@ def run(sig, history_dir, at="public", cash=10000.0, cost_bps=5.0, lag=1, cash_p
     bcurve = hold(bench, days, cash)
     s, b = stats(curve), stats(bcurve)
     out = {"source": sig.get("source"), "filer": sig.get("filer"), "at": at, "lag_days": lag,
-           "cost_bps": cost_bps, "cash_pct": cash_pct, "benchmark": benchmark,
+           "cost_bps": cost_bps, "cash_pct": cash_pct, "benchmark": benchmark, "start_cash": cash,
            "strategy": s, "benchmark_stats": b,
            "excess_return_pct": round(s["total_return_pct"] - b["total_return_pct"], 2),
            "beat_benchmark": s["end_value"] > b["end_value"],
@@ -551,7 +551,8 @@ def render(r):
     out = ["Backtest: copy %s, trading %s the %s date, vs holding %s" % (
         who, "%d trading day(s) after" % r["lag_days"], r["at"], r["benchmark"]),
         "%s to %s, $%s start, %.0f bps per trade, %.0f%% kept in cash" % (
-            s["start"], s["end"], "{:,.0f}".format(s["start_value"]), r["cost_bps"], r["cash_pct"]),
+            s["start"], s["end"], "{:,.0f}".format(r.get("start_cash", s["start_value"])),
+            r["cost_bps"], r["cash_pct"]),
         "",
         "%-22s %14s %14s" % ("", "strategy", r["benchmark"]),
         "%-22s %14s %14s" % ("end value", "${:,.0f}".format(s["end_value"]),
