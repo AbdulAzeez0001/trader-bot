@@ -10,7 +10,10 @@ description: >-
   are covered by a documented manual route. Use when the user says "what is
   Pelosi buying", "track Nancy Pelosi", "Congress trades", "politician stock
   trades", "did any congressman buy X", "alert me when Pelosi files", or
-  "run the Pelosi skill".
+  "run the Pelosi skill". Also scores each member's track record (how their
+  disclosed trades did after filing, vs SPY): "which congressman trades
+  best", "is Pelosi actually good", "rank Congress traders", "only alert me
+  on the good ones".
 argument-hint: "[member name] [--read]"
 ---
 
@@ -92,6 +95,35 @@ python3 "${CLAUDE_SKILL_DIR}/ptr.py" parse ptr.txt --filed 2026-08-21 --json
 is not installed, open the saved PDF and read it directly: you can read PDFs.
 `parse` turns `pdftotext -layout` text into rows. Check the row count against
 the PDF when a report runs over several pages.
+
+## Step 4: track records (trader-bot addition)
+
+`score.py` grades each member on what a copier could have got: each stock
+trade bought the trading day after the PTR was filed, held 90 days, against
+SPY over the same days.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/score.py" collect --year 2024 --year 2025 --year 2026  # PTRs -> JSON
+python3 "${CLAUDE_SKILL_DIR}/../trader-backtest/backtest.py" signals-pelosi "trader/pelosi/reports/*.json"
+python3 "${CLAUDE_SKILL_DIR}/../trader-backtest/backtest.py" prices --signals trader/backtest/signals.json
+python3 "${CLAUDE_SKILL_DIR}/score.py" score                      # the table -> trader/state/pelosi-scores.json
+python3 "${CLAUDE_SKILL_DIR}/score.py" score --until 2025-12-31   # score the past only
+python3 "${CLAUDE_SKILL_DIR}/score.py" top --n 5                  # names for --member
+python3 "${CLAUDE_SKILL_DIR}/ptr.py" new --min-grade promising    # alert only on good records
+```
+
+- `collect` needs `pdftotext` (poppler), like `fetch`. It saves each PTR once
+  in `trader/pelosi/reports/<DocID>.json`.
+- Grades: **proven** (5+ trades, positive score, t-statistic 2 or more),
+  **promising** (positive, t 1 or more), **no edge**, **too few** (under 5).
+  The score is the average beat over SPY pulled toward zero when there are
+  few trades, so one lucky trade cannot top the table.
+- Once `trader/state/pelosi-scores.json` exists, `ptr.py new` prints a
+  "Track record:" line under every new filing.
+- Say it plainly: rank 400 members and some will look great by luck. The
+  honest test is to score with `--until` on one period, then
+  `/trader-backtest` the chosen members on the period after. If the edge
+  disappears, there was none. Not financial advice.
 
 ## Example: the reel's alert
 

@@ -33,6 +33,7 @@ so each PTR alerts once. Offline: --offline FILE reads a saved <YEAR>FD.zip
 
 import argparse
 import datetime as _dt
+import importlib.util
 import io
 import json
 import os
@@ -436,6 +437,10 @@ def _parser():
     p.add_argument("--pdf-dir", default="trader/state/ptr-pdfs")
     p.add_argument("--tickers", nargs="*", help="flag trades in these tickers")
     p.add_argument("--portfolio", default="trader/portfolio.json")
+    p.add_argument("--scores", default="trader/state/pelosi-scores.json",
+                   help="track records from score.py (shown next to each member)")
+    p.add_argument("--min-grade", choices=["promising", "proven"],
+                   help="only alert on members with at least this track record")
 
     p = sub.add_parser("fetch", help="download one PTR PDF and read it")
     p.add_argument("doc_id")
@@ -453,6 +458,26 @@ def _parser():
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--json", action="store_true")
     return ap
+
+
+def _score_mod():
+    spec = importlib.util.spec_from_file_location(
+        "trader_pelosi_score", os.path.join(os.path.dirname(os.path.abspath(__file__)), "score.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _scores(path):
+    """Track records from score.py, or None when there are none yet."""
+    return _score_mod().load_scores(path) if path and os.path.isfile(path) else None
+
+
+def _grade(scores, name):
+    if scores is None:
+        return None
+    m = scores.get(_score_mod().member_key(name))
+    return m["grade"] if m else None
 
 
 def _fetch_and_read(doc_id, year, pdf_dir, filed=None):
@@ -531,6 +556,14 @@ def _run(args):
     today = _dt.date.fromisoformat(args.today) if args.today else _dt.date.today()
     state = load_state(args.state)
     fresh = new_since(picked, state, today)
+    scores = _scores(args.scores)
+    if args.min_grade:
+        ok = ("proven",) if args.min_grade == "proven" else ("proven", "promising")
+        quiet = [r for r in fresh if _grade(scores, r["name"]) not in ok]
+        fresh = [r for r in fresh if r not in quiet]
+        if quiet:
+            print("%d new filing(s) from members below %s, not shown." % (len(quiet), args.min_grade),
+                  file=sys.stderr)
     watch = watchlist(args)
     reports = []
     if args.read:
@@ -548,6 +581,9 @@ def _run(args):
             print("NEW %s: %s (%s) filed %s, doc %s" % (
                 r["type_name"], r["name"], r["district"], r["filed"], r["doc_id"]))
             print("    %s" % r["url"])
+            line = _score_mod().track_record(scores, r["name"]) if scores is not None else None
+            if line:
+                print("    " + line)
         for rep in reports:
             if rep["report"] is None:
                 print("    read %s (pdftotext not installed)" % rep["pdf"])
