@@ -279,7 +279,8 @@ class Bulk(unittest.TestCase):
                 self.assertEqual(f4.main(args), 0)
                 os.remove(os.path.join(d, "2024q1_form345.zip"))  # second run: from the cache only
                 self.assertEqual(f4.main(args), 0)
-            doc = json.load(open(out))
+            with open(out) as fh:
+                doc = json.load(fh)
             self.assertEqual((doc["kind"], len(doc["signals"])), ("events", 1))
         finally:
             shutil.rmtree(d)

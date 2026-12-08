@@ -159,5 +159,39 @@ class Cli(unittest.TestCase):
                          ["RevenueFromContractWithCustomerExcludingAssessedTax"])
 
 
+class NextEarnings(unittest.TestCase):
+    # a made-up company that files delivery numbers a few weeks before each report, like Tesla
+    DATES = ["2025-01-02", "2025-01-29", "2025-04-02", "2025-04-22", "2025-07-02", "2025-07-23",
+             "2025-10-02", "2025-10-22", "2026-01-02", "2026-01-28", "2026-04-02", "2026-04-22",
+             "2026-07-02", "2026-07-22", "2026-10-02", "2026-10-21"]
+
+    def test_last_year_calendar_not_the_average_gap(self):
+        n = facts.next_earnings(self.DATES, "2026-12-08")
+        self.assertEqual(n["last"], "2026-10-21")  # the report, not the delivery numbers
+        # the year-end report comes late: a year after 2026-01-28, same weekday
+        self.assertEqual((n["estimate"], n["days_until"]), ("2027-01-27", 50))
+        self.assertEqual(n["window"], ["2027-01-20", "2027-02-03"])
+        self.assertIn("2026-01-28", n["basis"])
+        self.assertNotIn("note", n)
+
+    def test_short_history_uses_the_gap(self):
+        n = facts.next_earnings(["2026-04-20", "2026-07-20", "2026-10-19"], "2026-12-08")
+        self.assertEqual((n["estimate"], n["basis"]), ("2027-01-18", "91 days after the last report"))
+
+    def test_too_little_history(self):
+        self.assertIsNone(facts.next_earnings([], "2026-12-08"))
+        self.assertIn("too few", facts.next_earnings(["2026-10-19"], "2026-12-08")["note"])
+
+    def test_a_missed_report_is_said(self):
+        n = facts.next_earnings(["2026-01-20", "2026-04-20", "2026-07-20"], "2026-12-08")
+        self.assertIn("no earnings 8-K where one was expected", n["note"])
+
+    def test_dates_from_submissions(self):
+        sub = {"filings": {"recent": {"form": ["8-K", "8-K", "10-Q", "8-K"],
+                                      "filingDate": ["2026-10-21", "2026-10-02", "2026-10-22", "2026-09-01"],
+                                      "items": ["2.02,9.01", "2.02", "", "5.02"]}}}
+        self.assertEqual(facts.earnings_dates(sub), ["2026-10-02", "2026-10-21"])
+
+
 if __name__ == "__main__":
     unittest.main()

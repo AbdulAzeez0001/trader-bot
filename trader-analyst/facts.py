@@ -383,6 +383,71 @@ def latest_filings(submissions, cik, fetcher=None):
 
 # ---------------------------------------------------------------- output
 
+# ---------------------------------------------------------------- next earnings
+
+def earnings_dates(submissions):
+    """Filing dates of earnings 8-Ks (item 2.02), oldest first, one per day."""
+    rec = submissions.get("filings", {}).get("recent", {})
+    items = rec.get("items") or [""] * len(rec.get("form", []))
+    days = {rec["filingDate"][i] for i, form in enumerate(rec.get("form", []))
+            if form == "8-K" and "2.02" in (items[i] or "")}
+    return sorted(days)
+
+
+def next_earnings(dates, today, slack=7):
+    """Estimate the next report from last year's calendar.
+
+    Companies report the same quarter at about the same time each year (the
+    year-end report comes later, after the audit). So: find last year's
+    report that matches the latest one, take the report that followed it, and
+    add 364 days (same weekday). With too little history, fall back to the
+    median gap between reports. Gaps under 45 days (a second 2.02 8-K for the
+    same quarter, or early delivery numbers) count once, as the later date."""
+    if isinstance(today, str):
+        today = _dt.date.fromisoformat(today)
+    ds = []
+    for d in sorted(_dt.date.fromisoformat(x) for x in dates):
+        if ds and (d - ds[-1]).days < 45:
+            ds[-1] = d  # two in one quarter (Tesla files deliveries first): the later is the report
+        else:
+            ds.append(d)
+    if not ds:
+        return None
+    last = ds[-1]
+    out = {"last": last.isoformat(), "reports_seen": len(ds)}
+    est, basis = None, None
+    ago = [d for d in ds if abs((d - (last - _dt.timedelta(days=364))).days) <= 21]
+    if ago:
+        after = [d for d in ds if d > ago[0]]
+        if after and after[0] < last + _dt.timedelta(days=1):
+            est, basis = after[0] + _dt.timedelta(days=364), "a year after %s" % after[0].isoformat()
+    if est is None:
+        gaps = [(b - a).days for a, b in zip(ds, ds[1:])]
+        if len(gaps) < 2:
+            out["note"] = "too few past reports to estimate the next one"
+            return out
+        recent = sorted(gaps[-4:])
+        gap = recent[(len(recent) - 1) // 2]
+        est, basis = last + _dt.timedelta(days=gap), "%d days after the last report" % gap
+    if est + _dt.timedelta(days=slack) < today:
+        out["note"] = "no earnings 8-K where one was expected; check the company's investor page"
+    out.update({"estimate": est.isoformat(), "basis": basis,
+                "window": [(est - _dt.timedelta(days=slack)).isoformat(),
+                           (est + _dt.timedelta(days=slack)).isoformat()],
+                "days_until": (est - today).days, "days_since_last": (today - last).days})
+    return out
+
+
+def render_next(ticker, n):
+    if not n:
+        return "%s: no earnings 8-Ks found." % ticker
+    if "estimate" not in n:
+        return "%s: last report %s; %s." % (ticker, n["last"], n["note"])
+    line = "%s: next report expected around %s (window %s to %s), %d day(s) away. Last report %s." % (
+        ticker, n["estimate"], n["window"][0], n["window"][1], n["days_until"], n["last"])
+    return line + (" Note: " + n["note"] + "." if n.get("note") else "")
+
+
 def _m(v):
     if v is None:
         return "-"
@@ -478,6 +543,9 @@ def main(argv=None):
     ap.add_argument("--config", default="trader/config.json")
     ap.add_argument("--offline", metavar="DIR")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--next-earnings", action="store_true",
+                    help="only estimate the next report date from past earnings 8-Ks")
+    ap.add_argument("--today", help="YYYY-MM-DD, for reproducible runs")
     args = ap.parse_args(argv)
     if not args.tickers and not args.cik:
         ap.print_help()
@@ -494,6 +562,34 @@ def main(argv=None):
         print("facts: %s" % exc, file=sys.stderr)
         return 2
     wanted = args.tickers or [args.cik]
+    if args.next_earnings:
+        today = args.today or _dt.date.today().isoformat()
+        out = []
+        for t in wanted:
+            tick = t.upper()
+            cik = str(args.cik).zfill(10) if args.cik else ciks.get(tick.replace("-", "."), (None, None))[0]
+            if not cik:
+                print("facts: no SEC CIK for %s" % tick, file=sys.stderr)
+                failed += 1
+                continue
+            try:
+                sub = fetcher.json(SUBMISSIONS_URL % cik, "submissions-CIK%s.json" % cik)
+            except FactsError as exc:
+                print("facts: %s: %s" % (tick, exc), file=sys.stderr)
+                failed += 1
+                continue
+            n = next_earnings(earnings_dates(sub), today)
+            out.append({"ticker": tick, "next": n})
+            if not args.json:
+                print(render_next(tick, n))
+        if args.json:
+            print(json.dumps({"today": today, "earnings": out,
+                              "caveat": "Estimated from the rhythm of past earnings 8-Ks, not an announced "
+                                        "date. Companies announce the real date a few weeks before."},
+                             indent=2))
+        else:
+            print("Estimated from past earnings 8-Ks, not announced dates.")
+        return 1 if failed and not out else 0
     for t in wanted:
         tick = t.upper()
         if args.cik:

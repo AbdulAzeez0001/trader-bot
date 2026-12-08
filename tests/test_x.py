@@ -19,6 +19,12 @@ D = dt.date
 
 
 class Request(unittest.TestCase):
+    def test_focus_is_added_to_the_question(self):
+        p = xb.build_request("NVDA", D(2026, 12, 7), D(2026, 12, 8), focus="a new  8-K\n on a CFO change")
+        text = p["input"][0]["content"]
+        self.assertIn("how X is reacting to this event: a new 8-K on a CFO change", text)
+        self.assertNotIn("Focus:", xb.build_request("NVDA", D(2026, 12, 7), D(2026, 12, 8))["input"][0]["content"])
+
     def test_x_search_tool_and_json_instructions(self):
         p = xb.build_request("nvda", D(2026, 12, 7), D(2026, 12, 8), company="NVIDIA",
                              handles=["@nvidia", "jensen"], images=True)

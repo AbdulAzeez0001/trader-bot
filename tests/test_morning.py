@@ -36,7 +36,7 @@ PTR = {"new": [{"name": "Hon. A"}, {"name": "Hon. B"}], "reports": [
 def fake(answers, calls):
     def run_tool(name, args, timeout=600):
         calls.append((name, args))
-        key = args[0] if name in ("alerts", "clock") else name
+        key = args[0] if name in ("alerts", "clock") else "x-" + args[0] if name == "x" else name
         return answers.get(key, (1, None, "boom"))
     return run_tool
 
@@ -155,10 +155,63 @@ class Brief(unittest.TestCase):
                           "catalysts": [{"kind": "news", "claim": "real", "verified": True},
                                         {"kind": "rumor", "claim": "made up", "verified": False}]},
                          {"ticker": "AAPL", "changes": []}]}
-        text, _ = self.brief(dict(ALL, x=(0, x, "")))
+        quiet = dict(ALL, news=(0, {"items": []}, ""), form4=(0, {"new": []}, ""), ptr=(0, {"new": []}, ""))
+        text, calls = self.brief(dict(quiet, **{"x-scan": (0, x, "")}))
         self.assertIn("NVDA on X: bullish mood, busy chatter (mood neutral -> bullish)", text)
         self.assertIn("[NEWS] real", text)
         self.assertNotIn("made up", text)  # unverified claims stay out of the brief
+        self.assertNotIn("ask", [a[0] for n, a in calls if n == "x"])  # nothing flagged, nothing asked
+
+    def test_flagged_tickers_get_a_focused_search(self):
+        os.environ["XAI_API_KEY"] = "proxy"
+        ask = {"reports": [{"ticker": "NVDA", "summary": "Posts discuss the 8-K.", "sentiment": "mixed",
+                            "volume": "busy", "catalysts": []}]}
+        scan = {"reports": [{"ticker": "AAPL", "changes": []}]}
+        text, calls = self.brief(dict(ALL, **{"x-ask": (0, ask, ""), "x-scan": (0, scan, "")}))
+        xs = [a for n, a in calls if n == "x"]
+        asked = [a for a in xs if a[0] == "ask"]
+        self.assertEqual([a[1] for a in asked], ["NVDA"])
+        why = asked[0][asked[0].index("--focus") + 1]
+        # the cluster buy ranks first, then the filing, the insider buy, the Congress buy
+        self.assertTrue(why.startswith("3 insiders buying shares"))
+        self.assertIn("a new SEC filing: NVIDIA filed a 8-K: results", why)
+        self.assertIn("a stock purchase disclosed by Hon. A", why)
+        scanned = [a for a in xs if a[0] == "scan"][0]
+        self.assertIn("AAPL", scanned)
+        self.assertNotIn("NVDA", scanned)  # not searched twice
+        self.assertIn("NVDA on X, about 3 insiders", text)
+        self.assertIn("Posts discuss the 8-K. (mixed mood, busy chatter)", text)
+
+    def test_at_most_three_focused_searches(self):
+        os.environ["XAI_API_KEY"] = "proxy"
+        flags = {}
+        for i, t in enumerate(["AAA", "BBB", "CCC", "DDD"]):
+            mo.flag(flags, t, "reason %s" % t, 3 - i)  # DDD ranks first
+        calls = []
+        with mock.patch.object(mo, "run_tool", fake({}, calls)):
+            mo.section_x(["AAA", "BBB", "CCC", "DDD"], False, flags)
+        asked = [a[1] for n, a in calls if a[0] == "ask"]
+        self.assertEqual(asked, ["DDD", "CCC", "BBB"])
+        self.assertEqual([a for n, a in calls if a[0] == "scan"][0][1:2], ["AAA"])
+
+    def test_earnings_section(self):
+        earn = {"earnings": [
+            {"ticker": "NVDA", "next": {"estimate": "2026-12-10", "days_until": 2, "days_since_last": 89,
+                                        "window": ["2026-12-03", "2026-12-17"], "last": "2026-09-10"}},
+            {"ticker": "AAPL", "next": {"estimate": "2027-01-28", "days_until": 51, "days_since_last": 36,
+                                        "window": ["2027-01-21", "2027-02-04"], "last": "2026-11-02"}},
+            {"ticker": "TSLA", "next": {"estimate": "2027-03-01", "days_until": 83, "days_since_last": 1,
+                                        "window": ["2027-02-22", "2027-03-08"], "last": "2026-12-07"}}]}
+        flags = {}
+        calls = []
+        with mock.patch.object(mo, "run_tool", fake({"analyst": (0, earn, "")}, calls)):
+            lines = mo.section_earnings(["NVDA", "AAPL", "TSLA"], "2026-12-08", flags)
+        self.assertIn("NVDA SOON: next report around 2026-12-10, 2 day(s) away", lines[0])
+        self.assertIn("AAPL: next report around 2027-01-28, 51 day(s) away", lines[1])
+        self.assertIn("TSLA: REPORTED 2026-12-07", lines[2])
+        self.assertIn("estimated", lines[-1])
+        self.assertEqual(sorted(flags), ["NVDA", "TSLA"])
+        self.assertIn("--today", calls[0][1])
 
 
 class Saving(unittest.TestCase):
@@ -207,7 +260,8 @@ class Sync(unittest.TestCase):
         mo.sync("push", "repo", git=False)
         shutil.rmtree("trader")
         mo.sync("pull", "repo", git=False)
-        self.assertEqual(open("trader/state/news.json").read(), "trader/state/news.json")
+        with open("trader/state/news.json") as fh:
+            self.assertEqual(fh.read(), "trader/state/news.json")
         self.assertTrue(os.path.isfile("trader/briefs/2026-12-08.md"))
 
     def test_needs_a_git_checkout(self):

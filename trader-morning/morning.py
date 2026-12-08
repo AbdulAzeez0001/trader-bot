@@ -34,9 +34,18 @@ TOOLS = {
     "ptr": os.path.join(ROOT, "trader-pelosi", "ptr.py"),
     "score": os.path.join(ROOT, "trader-pelosi", "score.py"),
     "x": os.path.join(ROOT, "trader-x", "xbuzz.py"),
+    "analyst": os.path.join(ROOT, "trader-analyst", "facts.py"),
 }
 WATCHLIST = "trader/watchlist.json"
 MAX_NEWS = 4  # per ticker
+MAX_FOCUS = 3  # focused X searches per brief, at about $0.10 each
+EARNINGS_SOON = 3  # days: flag a report this close
+
+
+def flag(flags, ticker, reason, rank):
+    """Remember why a ticker stood out today; lower rank = asked about first."""
+    if flags is not None:
+        flags.setdefault(ticker, []).append((rank, reason))
 
 
 class MorningError(Exception):
@@ -123,7 +132,7 @@ def section_alerts(dry_run):
     return ["ALERT: " + r["message"] for r in rings] or ["Price alerts: nothing hit."]
 
 
-def section_news(tickers, dry_run):
+def section_news(tickers, dry_run, flags=None):
     _, data, err = run_tool("news", ["--tickers"] + tickers + ["--json"] +
                             (["--dry-run"] if dry_run else []))
     if data is None:
@@ -138,6 +147,7 @@ def section_news(tickers, dry_run):
         heads = [i for i in mine if i.get("kind") == "headline"]
         for i in filings:  # SEC filings first: they are the company's own words
             out.append("%s FILING: %s %s" % (t, i["title"], i.get("link", "")))
+            flag(flags, t, "a new SEC filing: %s" % i["title"], 1)
         for i in heads[:MAX_NEWS]:
             out.append("%s: %s" % (t, i["title"]))
         if len(heads) > MAX_NEWS:
@@ -145,7 +155,7 @@ def section_news(tickers, dry_run):
     return out
 
 
-def section_insiders(tickers, dry_run):
+def section_insiders(tickers, dry_run, flags=None):
     _, data, err = run_tool("form4", ["watch"] + tickers + ["--json"] +
                             (["--dry-run"] if dry_run else []))
     if data is None:
@@ -154,17 +164,20 @@ def section_insiders(tickers, dry_run):
     for item in data.get("new") or []:
         for r in item.get("trades") or []:
             verb = "BOUGHT" if r["code"] == "P" else "SOLD"
+            if r["code"] == "P":
+                flag(flags, item["ticker"], "an open-market insider purchase by %s (%s)" % (r["insider"], r["role"]), 2)
             out.append("%s: %s (%s) %s $%s on %s%s" % (
                 item["ticker"], r["insider"], r["role"], verb,
                 "{:,.0f}".format(r["value"]) if r.get("value") else "?", r["date"],
                 " (planned 10b5-1)" if r["code"] == "S" and r.get("planned") else ""))
         for c in item.get("clusters") or []:
+            flag(flags, item["ticker"], "%d insiders buying shares within days of each other" % len(c["insiders"]), 0)
             out.append("%s: CLUSTER BUY, %d insiders bought $%s between %s and %s" % (
                 item["ticker"], len(c["insiders"]), "{:,.0f}".format(c["value"]), c["start"], c["end"]))
     return out or ["Insiders: no new open-market trades."]
 
 
-def section_congress(tickers, dry_run):
+def section_congress(tickers, dry_run, flags=None):
     args = ["new", "--json", "--read", "--tickers"] + tickers + (["--dry-run"] if dry_run else [])
     _, data, err = run_tool("ptr", args, timeout=900)
     if data is None:
@@ -192,6 +205,8 @@ def section_congress(tickers, dry_run):
                 what += " %s options" % r["option"]["kind"]
             out.append("%s: %s, %s, %s, traded %s, filed %s" % (
                 r["ticker"], who, what, r.get("amount"), r.get("date"), report.get("filed")))
+            if (r.get("type") == "P" or "purchase" in (r.get("type_name") or "")):
+                flag(flags, r["ticker"].upper(), "a stock purchase disclosed by %s" % who, 3)
         line = sc.track_record(scores, who) if sc is not None else None
         if line:
             out.append("    " + line)
@@ -201,29 +216,79 @@ def section_congress(tickers, dry_run):
     return out or ["Congress: " + tail]
 
 
-def section_x(tickers, dry_run):
+def section_earnings(tickers, today, flags=None):
+    _, data, err = run_tool("analyst", tickers + ["--next-earnings", "--json", "--today", today], timeout=300)
+    if data is None:
+        return ["Earnings: could not estimate (%s)." % _err(err, "no answer")]
+    out = []
+    for e in data.get("earnings") or []:
+        t, n = e["ticker"], e.get("next") or {}
+        if "estimate" not in n:
+            out.append("%s: %s" % (t, n.get("note") or "no earnings 8-Ks found"))
+            continue
+        if 0 <= n["days_since_last"] <= 1:
+            out.append("%s: REPORTED %s. The earnings 8-K is under News and filings." % (t, n["last"]))
+            flag(flags, t, "the earnings report filed %s" % n["last"], 0)
+            continue
+        soon = n["days_until"] <= EARNINGS_SOON
+        out.append("%s%s: next report around %s, %d day(s) away (estimate, window %s to %s)%s" % (
+            t, " SOON" if soon else "", n["estimate"], n["days_until"], n["window"][0], n["window"][1],
+            ". " + n["note"] if n.get("note") else ""))
+        if soon:
+            flag(flags, t, "earnings expected around %s" % n["estimate"], 1)
+    if out:
+        out.append("Dates are estimated from last year's earnings 8-Ks; the company announces the real one.")
+    return out
+
+
+def _x_lines(r, head):
+    out = [head]
+    for c in r.get("catalysts") or []:
+        if c.get("verified"):
+            out.append("    [%s] %s" % (c["kind"].upper(), c["claim"]))
+    return out
+
+
+def section_x(tickers, dry_run, flags=None):
+    """Flagged tickers get a search about why they were flagged; the rest a scan for changes."""
     if not os.environ.get("XAI_API_KEY"):
         return []
-    _, data, err = run_tool("x", ["scan"] + tickers + ["--json"] + (["--dry-run"] if dry_run else []))
-    if data is None:
-        return ["X: could not check (%s)." % _err(err, "no answer")]
+    flags = flags or {}
+    focus = sorted((t for t in flags if t in tickers), key=lambda t: min(r for r, _ in flags[t]))[:MAX_FOCUS]
     out = []
-    for r in data.get("reports") or []:
-        if r.get("changes"):
-            out.append("%s on X: %s mood, %s chatter (%s)" % (r["ticker"], r["sentiment"], r["volume"],
-                                                              "; ".join(r["changes"])))
-            for c in r.get("catalysts") or []:
-                if c.get("verified"):
-                    out.append("    [%s] %s" % (c["kind"].upper(), c["claim"]))
+    for t in focus:
+        why = "; ".join(reason for _, reason in sorted(flags[t]))
+        _, data, err = run_tool("x", ["ask", t, "--focus", why, "--json"])
+        reps = (data or {}).get("reports") or []
+        if not reps:
+            out.append("%s on X: could not check (%s)." % (t, _err(err, "no answer")))
+            continue
+        r = reps[0]
+        out += _x_lines(r, "%s on X, about %s: %s (%s mood, %s chatter)" % (
+            t, why, r.get("summary", ""), r.get("sentiment"), r.get("volume")))
+    rest = [t for t in tickers if t not in focus]
+    if rest:
+        _, data, err = run_tool("x", ["scan"] + rest + ["--json"] + (["--dry-run"] if dry_run else []))
+        if data is None:
+            out.append("X: could not check (%s)." % _err(err, "no answer"))
+        else:
+            for r in data.get("reports") or []:
+                if r.get("changes"):
+                    out += _x_lines(r, "%s on X: %s mood, %s chatter (%s)" % (
+                        r["ticker"], r["sentiment"], r["volume"], "; ".join(r["changes"])))
     return out or ["X: nothing new."]
 
 
 def brief(tickers, dry_run=False, now=None, today=None):
     today = today or _dt.date.today().isoformat()
+    flags = {}
     sections = [("Market", section_market(now)), ("Prices", section_prices(tickers)),
-                ("Price alerts", section_alerts(dry_run)), ("News and filings", section_news(tickers, dry_run)),
-                ("Insider trades", section_insiders(tickers, dry_run)),
-                ("Congress", section_congress(tickers, dry_run)), ("X", section_x(tickers, dry_run))]
+                ("Price alerts", section_alerts(dry_run)),
+                ("Earnings", section_earnings(tickers, today, flags)),
+                ("News and filings", section_news(tickers, dry_run, flags)),
+                ("Insider trades", section_insiders(tickers, dry_run, flags)),
+                ("Congress", section_congress(tickers, dry_run, flags))]
+    sections.append(("X", section_x(tickers, dry_run, flags)))  # last: it asks about the flags above
     out = ["# Morning brief, %s: %s" % (today, ", ".join(tickers)), ""]
     for title, lines in sections:
         if not lines:

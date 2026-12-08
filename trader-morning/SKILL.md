@@ -47,10 +47,23 @@ Sections, each from the skill that owns it:
 | Market | `trader-alerts` clock | always: open or closed, next open |
 | Prices | `trader-alerts` quote | always: delayed, with the move since the last close |
 | Price alerts | `trader-alerts` check | only if `trader/alerts.json` has rules |
+| Earnings | `trader-analyst` facts `--next-earnings` | always: estimated next report per stock; SOON within 3 days |
 | News and filings | `trader-news` | 8-Ks first, then up to 4 headlines per stock |
 | Insider trades | `trader-copycat` form4 watch | open-market buys and sells; planned 10b5-1 sales marked; cluster buys |
 | Congress | `trader-pelosi` ptr new | trades in your stocks, with the member's track record from `score.py` |
-| X | `trader-x` scan | only if `XAI_API_KEY` is set, and only what changed |
+| X | `trader-x` ask and scan | only if `XAI_API_KEY` is set: see below |
+
+**Flags.** A stock stands out when it has a cluster of insider buys, an
+earnings report filed yesterday, a new SEC filing, earnings within 3 days,
+an open-market insider buy or a Congress purchase. Up to 3 flagged stocks
+get a focused X search ("how is X reacting to this?") in place of the
+plain scan; the rest get the scan, which only speaks when something
+changed. About $0.10 a search, inside trader-x's $1 daily cap.
+
+**Earnings dates** are estimated from the company's own earnings 8-Ks
+(item 2.02): last year's matching report plus 364 days, so the later
+year-end report is handled. They are not announced dates; the company
+posts the real one a few weeks ahead.
 
 A section that cannot reach its source says so in one line and the rest of
 the brief goes on.

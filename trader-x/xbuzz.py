@@ -89,8 +89,13 @@ class XError(Exception):
 
 # ---------------------------------------------------------------- request
 
+FOCUS = """
+Focus: the reader wants to know how X is reacting to this event: {focus}
+Start the summary with what posts say about it, or say plainly that few or no posts mention it."""
+
+
 def build_request(ticker, start, end, company=None, handles=None, exclude=None, model=MODEL,
-                  images=False):
+                  images=False, focus=None):
     if handles and exclude:
         raise XError("use --handles or --exclude, not both (xAI allows only one)")
     for name, hs in (("--handles", handles), ("--exclude", exclude)):
@@ -105,6 +110,8 @@ def build_request(ticker, start, end, company=None, handles=None, exclude=None, 
         tool["enable_image_understanding"] = True
     text = INSTRUCTIONS.format(ticker=ticker.upper(), company=" (%s)" % company if company else "",
                                start=start.isoformat(), end=end.isoformat())
+    if focus:
+        text += FOCUS.format(focus=" ".join(str(focus).split())[:300])
     return {"model": model, "input": [{"role": "user", "content": text}], "tools": [tool],
             "include": ["no_inline_citations"]}
 
@@ -346,6 +353,7 @@ def _parser():
     p = sub.add_parser("ask", help="what X is saying about one stock")
     p.add_argument("ticker")
     p.add_argument("--company", help="the company's name, to help the search")
+    p.add_argument("--focus", help="an event to ask about, e.g. 'the 8-K filed today on a CFO change'")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--handles", nargs="+", help="only posts from these accounts (up to 20)")
     g.add_argument("--exclude", nargs="+", help="never posts from these accounts (up to 20)")
@@ -400,7 +408,7 @@ def _run(a):
             continue
         kw = dict(model=a.model, images=a.images)
         if a.cmd == "ask":
-            kw.update(company=a.company, handles=a.handles, exclude=a.exclude)
+            kw.update(company=a.company, handles=a.handles, exclude=a.exclude, focus=a.focus)
         try:
             r = ask(n, start, today, key, a.offline, **kw)
         except XError as exc:
