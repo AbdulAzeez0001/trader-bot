@@ -284,6 +284,18 @@ class Berkshire(Tmp):
         self.assertIn("GOOGL", bought_q2)
 
 
+class PelosiAmendments(unittest.TestCase):
+    def test_signals_count_a_restated_trade_once(self):
+        row = {"ticker": "EXRB", "type": "P", "date": "2026-11-02", "amount": "$1,001 - $15,000",
+               "owner": "SP", "asset_type": "ST"}
+        orig = {"name": "Hon. Jane Example", "filed": "2026-11-20", "doc_id": "1", "rows": [row]}
+        amend = {"name": "Hon. Jane Example", "filed": "2026-12-01", "doc_id": "2",
+                 "rows": [row, dict(row, ticker="EXCO")]}
+        sig = bt.signals_pelosi([amend, orig])
+        self.assertEqual([(e["ticker"], e["public"]) for e in sig["signals"]],
+                         [("EXRB", "2026-11-20"), ("EXCO", "2026-12-01")])
+
+
 class OddReplies(unittest.TestCase):
     def test_stooq_row_with_extra_cells(self):
         text = "Date,Open,High,Low,Close,Volume\n2026-01-02,1,1,1,10.5,100\n2026-01-05,1,1,1,11,100,junk,more\n"

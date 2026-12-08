@@ -135,12 +135,44 @@ def classify(r, sales=False, options=True):
     return None, "exchange or other"
 
 
+def trade_key(rep, r):
+    """What makes a disclosed trade the same trade when a later report repeats it."""
+    opt = r.get("option") or {}
+    return (member_key(rep.get("name")), (r.get("ticker") or "").upper(), r.get("date"), r.get("type"),
+            r.get("amount"), r.get("owner"), opt.get("kind"), opt.get("strike"), opt.get("expires"))
+
+
+def drop_repeats(reports):
+    """[(report, rows)] with a trade already disclosed in an EARLIER report left out.
+
+    Amendments usually restate the original report, so its trades would count
+    twice. Reports are taken oldest first, so a trade keeps its first public
+    date. Identical rows inside one report stay: they can be separate trades."""
+    seen, out, dropped = {}, [], 0
+    for rep in sorted(reports, key=lambda x: (x.get("filed") or "", str(x.get("doc_id")))):
+        kept = []
+        for r in rep.get("rows", []):
+            k = trade_key(rep, r)
+            if k in seen and seen[k] != rep.get("doc_id"):
+                dropped += 1
+                continue
+            seen[k] = rep.get("doc_id")
+            kept.append(r)
+        out.append((rep, kept))
+    return out, dropped
+
+
 def trades_from_reports(reports, sales=False, options=True, reasons=None):
     """Scorable rows plus a count of the rest (reasons, if given, gets the why)."""
     out, skipped = [], 0
-    for rep in reports:
+    unique, repeated = drop_repeats(reports)
+    if repeated:
+        skipped += repeated
+        if reasons is not None:
+            reasons["repeated in a later report (amendment)"] = repeated
+    for rep, rows in unique:
         who, filed = rep.get("name"), rep.get("filed")
-        for r in rep.get("rows", []):
+        for r in rows:
             side, via = classify(r, sales, options)
             if side is None or not filed or not who:
                 skipped += 1

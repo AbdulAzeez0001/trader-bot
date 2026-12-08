@@ -38,6 +38,14 @@ class Search(unittest.TestCase):
         self.assertEqual(fs[1]["kind"], "paper")
         self.assertTrue(fs[2]["amendment"])
 
+    def test_names_from_paper_and_former_senators(self):
+        rows = [["Rob", "Sample", "Senator", '<a href="/search/view/paper/x1/">Periodic Transaction Report</a>',
+                 "11/18/2026"],
+                ["Old", "Timer", "Timer, Old (Former Senator)", '<a href="/search/view/ptr/x2/">PTR</a>', "11/17/2026"],
+                ["Kim", "Nobody", "Former Senator", '<a href="/search/view/ptr/x3/">PTR</a>', "11/16/2026"]]
+        self.assertEqual([f["name"] for f in se.parse_search(rows)],
+                         ["Sen. Rob Sample", "Sen. Old Timer", "Sen. Kim Nobody"])
+
     def test_date_range(self):
         self.assertEqual(len(se.parse_search(search_rows(), since="2026-11-01")), 2)
         self.assertEqual(len(se.parse_search(search_rows(), until="2026-11-19")), 2)

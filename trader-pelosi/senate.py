@@ -201,10 +201,12 @@ def parse_search(rows, since=None, until=None):
         if (since and filed and filed < since) or (until and filed and filed > until):
             continue
         office = _html.unescape(r[2])
-        name = re.sub(r"\s*\(Senator\)\s*$", "", office)
-        if "," in name:
-            last, first = [x.strip() for x in name.split(",", 1)]
+        label = re.sub(r"\s*\([^)]*\)\s*$", "", office).strip()  # "(Senator)", "(Former Senator)"
+        if "," in label:
+            last, first = [x.strip() for x in label.split(",", 1)]
             name = "%s %s" % (first, last)
+        else:  # paper filings carry only "Senator" there: use the name columns
+            name = " ".join(_html.unescape("%s %s" % (r[0], r[1])).split())
         title = re.sub(r"<[^>]+>", "", r[3]).strip()
         out.append({"doc_id": "senate-%s" % uuid, "uuid": uuid, "name": "Sen. " + name, "office": office,
                     "filed": filed, "kind": kind, "amendment": "amendment" in title.lower(),

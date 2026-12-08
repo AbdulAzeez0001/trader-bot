@@ -413,6 +413,7 @@ def bulk_purchases(data):
             except ValueError:
                 shares = price = 0.0
             rows.append({"date": bulk_date(t["TRANS_DATE"]), "code": "P", "filed": bulk_date(sub["FILING_DATE"]),
+                         "form": sub["DOCUMENT_TYPE"],
                          "ticker": ticker, "company": sub["ISSUERNAME"], "accession": acc,
                          "insider": o.get("RPTOWNERNAME") or "?", "role": o.get("RPTOWNER_TITLE") or "",
                          "officer": "Officer" in rel, "director": "Director" in rel,
@@ -446,10 +447,15 @@ def filter_buys(rows, min_value=0.0, min_price=1.0, insiders="officers-directors
 
     insiders: 'all', 'officers-directors' (no pure 10% owners: those are mostly
     funds), or 'officers'."""
-    out = []
-    for r in rows:
+    out, seen = [], set()
+    for r in sorted(rows, key=lambda x: (x["filed"] or "", x["accession"])):
         if not r["ticker"] or not r["date"] or not r["filed"]:
             continue
+        # a 4/A restates purchases already on a Form 4: count each once, at its first filing
+        key = (r["ticker"], r["insider"], r["date"], r["shares"], r["price"])
+        if key in seen and r.get("form") == "4/A":
+            continue
+        seen.add(key)
         if (r["price"] or 0) < min_price or (r["value"] or 0) < min_value:
             continue
         if insiders == "officers" and not r["officer"]:

@@ -309,6 +309,54 @@ class Week(unittest.TestCase):
         self.assertIn("SPY", bt)
 
 
+class Review(unittest.TestCase):
+    def earn(self, today, **n):
+        base = {"estimate": "2027-01-28", "days_until": 51, "days_since_last": 36, "last": "2026-11-02",
+                "window": ["2027-01-21", "2027-02-04"]}
+        base.update(n)
+        flags = {}
+        with mock.patch.object(mo, "run_tool", fake({"analyst": (0, {"earnings": [{"ticker": "AAPL", "next": base}]}, "")}, [])):
+            lines = mo.section_earnings(["AAPL"], today, flags)
+        return lines[0], flags
+
+    def test_monday_sees_a_friday_report(self):
+        line, flags = self.earn("2026-12-07", days_since_last=3, last="2026-12-04")  # a Monday
+        self.assertIn("REPORTED 2026-12-04", line)
+        self.assertIn("AAPL", flags)
+        line, _ = self.earn("2026-12-08", days_since_last=3, last="2026-12-05")  # a Tuesday: old news
+        self.assertNotIn("REPORTED", line)
+
+    def test_a_passed_estimate_reads_as_due(self):
+        line, flags = self.earn("2026-12-08", days_until=-2, estimate="2026-12-06", days_since_last=90)
+        self.assertEqual(line, "AAPL SOON: expected around 2026-12-06 and not yet filed (window to 2027-02-04)")
+        self.assertIn("earnings due", flags["AAPL"][0][1])
+
+    def test_a_second_brief_the_same_day_is_added_below(self):
+        d = tempfile.mkdtemp()
+        try:
+            mo.save_brief(d, "2026-12-08", "# Morning brief\n\n## Insider trades\n- first\n")
+            mo.save_brief(d, "2026-12-08", "# Morning brief\n\n## Insider trades\n- second\n")
+            with open(os.path.join(d, "2026-12-08.md")) as fh:
+                text = fh.read()
+            self.assertEqual(mo.parse_brief(text)["Insider trades"], ["first", "second"])
+        finally:
+            shutil.rmtree(d)
+
+    def test_x_says_why_it_could_not_check(self):
+        os.environ["XAI_API_KEY"] = "proxy"
+        try:
+            budget = {"reports": [], "errors": ["NVDA skipped: today's X budget of $1.00 is spent"]}
+            with mock.patch.object(mo, "run_tool", fake({"x-ask": (1, budget, ""), "x-scan": (1, budget, "")}, [])):
+                lines = mo.section_x(["NVDA", "AAPL"], False, {"NVDA": [(0, "a cluster buy")]})
+            self.assertIn("NVDA on X: could not check (NVDA skipped: today's X budget of $1.00 is spent).", lines)
+            self.assertIn("X: NVDA skipped: today's X budget of $1.00 is spent", lines)
+        finally:
+            os.environ.pop("XAI_API_KEY", None)
+
+    def test_today_is_new_york(self):
+        self.assertRegex(mo.ny_today(), r"^\d{4}-\d{2}-\d{2}$")
+
+
 class Saving(unittest.TestCase):
     def test_brief_is_saved_by_date_unless_dry_run(self):
         d = tempfile.mkdtemp()

@@ -260,6 +260,13 @@ class Bulk(unittest.TestCase):
         self.assertEqual(names(f4.filter_buys(rows, insiders="officers")), ["Doe Jane", "Poe Pat"])
         self.assertEqual(names(f4.filter_buys(rows, min_value=5000)), ["Doe Jane", "Roe Rick"])
 
+    def test_an_amendment_does_not_count_twice(self):
+        rows = f4.bulk_purchases(QZIP)
+        a1 = [r for r in rows if r["accession"] == "a1"][0]
+        again = dict(a1, accession="a9", filed="2024-03-01", form="4/A")
+        kept = f4.filter_buys(rows + [again])
+        self.assertEqual([r["accession"] for r in kept if r["insider"] == "Doe Jane"], ["a1"])
+
     def test_cluster_from_three_insiders(self):
         kept = f4.filter_buys(f4.bulk_purchases(QZIP))
         ev = f4.bulk_events(kept, cluster=True)

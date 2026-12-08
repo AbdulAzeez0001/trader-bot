@@ -275,5 +275,29 @@ class PtrNew(unittest.TestCase):
         self.assertNotIn("Track record", out)
 
 
+class Amendments(unittest.TestCase):
+    ROW = {"ticker": "EXRB", "type": "P", "date": "2026-11-02", "amount": "$1,001 - $15,000", "owner": "SP",
+           "asset_type": "ST"}
+
+    def test_a_restated_trade_counts_once_at_its_first_date(self):
+        orig = {"name": "Hon. Jane Example", "filed": "2026-11-20", "doc_id": "1", "rows": [dict(self.ROW)] * 2}
+        amend = {"name": "Jane Example", "filed": "2026-12-01", "doc_id": "2",
+                 "rows": [dict(self.ROW), dict(self.ROW, ticker="EXCO")]}
+        reasons = {}
+        trades, skipped = sc.trades_from_reports([amend, orig], reasons=reasons)
+        # two identical rows inside the original stay (separate trades); the amendment's repeat goes
+        self.assertEqual([(t["ticker"], t["filed"]) for t in trades],
+                         [("EXRB", "2026-11-20"), ("EXRB", "2026-11-20"), ("EXCO", "2026-12-01")])
+        self.assertEqual(reasons, {"repeated in a later report (amendment)": 1})
+        self.assertEqual(skipped, 1)
+
+    def test_different_owner_or_amount_is_a_different_trade(self):
+        a = {"name": "Hon. A", "filed": "2026-11-20", "doc_id": "1", "rows": [dict(self.ROW)]}
+        b = {"name": "Hon. A", "filed": "2026-11-21", "doc_id": "2",
+             "rows": [dict(self.ROW, owner="JT"), dict(self.ROW, amount="$15,001 - $50,000")]}
+        trades, _ = sc.trades_from_reports([a, b])
+        self.assertEqual(len(trades), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

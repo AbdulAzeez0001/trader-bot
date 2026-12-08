@@ -56,6 +56,15 @@ class MorningError(Exception):
     pass
 
 
+def ny_today():
+    """Today in New York: the market's date, not the container's (UTC)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return _dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    except Exception:  # no time zone data: fall back to the machine's date
+        return _dt.date.today().isoformat()
+
+
 # ---------------------------------------------------------------- watchlist
 
 def load_watchlist(path=WATCHLIST):
@@ -240,9 +249,17 @@ def section_earnings(tickers, today, flags=None):
         if "estimate" not in n:
             out.append("%s: %s" % (t, n.get("note") or "no earnings 8-Ks found"))
             continue
-        if 0 <= n["days_since_last"] <= 1:
+        # since the last weekday brief: on a Monday that covers Friday after the close
+        fresh = 3 if _dt.date.fromisoformat(today).weekday() == 0 else 1
+        if 0 <= n["days_since_last"] <= fresh:
             out.append("%s: REPORTED %s. The earnings 8-K is under News and filings." % (t, n["last"]))
             flag(flags, t, "the earnings report filed %s" % n["last"], 0)
+            continue
+        if n["days_until"] < 0:  # inside the window, past the estimate, no 8-K yet
+            out.append("%s SOON: expected around %s and not yet filed (window to %s)%s" % (
+                t, n["estimate"], n["window"][1], ". " + n["note"] if n.get("note") else ""))
+            if n["days_until"] >= -7:
+                flag(flags, t, "earnings due (expected around %s)" % n["estimate"], 1)
             continue
         soon = n["days_until"] <= EARNINGS_SOON
         out.append("%s%s: next report around %s, %d day(s) away (estimate, window %s to %s)%s" % (
@@ -275,7 +292,8 @@ def section_x(tickers, dry_run, flags=None):
         _, data, err = run_tool("x", ["ask", t, "--focus", why, "--json"])
         reps = (data or {}).get("reports") or []
         if not reps:
-            out.append("%s on X: could not check (%s)." % (t, _err(err, "no answer")))
+            why = "; ".join((data or {}).get("errors") or []) or _err(err, "no answer")
+            out.append("%s on X: could not check (%s)." % (t, why))
             continue
         r = reps[0]
         out += _x_lines(r, "%s on X, about %s: %s (%s mood, %s chatter)" % (
@@ -286,6 +304,7 @@ def section_x(tickers, dry_run, flags=None):
         if data is None:
             out.append("X: could not check (%s)." % _err(err, "no answer"))
         else:
+            out += ["X: %s" % e for e in data.get("errors") or []]  # e.g. the daily budget is spent
             for r in data.get("reports") or []:
                 if r.get("changes"):
                     out += _x_lines(r, "%s on X: %s mood, %s chatter (%s)" % (
@@ -294,7 +313,7 @@ def section_x(tickers, dry_run, flags=None):
 
 
 def brief(tickers, dry_run=False, now=None, today=None):
-    today = today or _dt.date.today().isoformat()
+    today = today or ny_today()
     flags = {}
     sections = [("Market", section_market(now)), ("Prices", section_prices(tickers)),
                 ("Price alerts", section_alerts(dry_run)),
@@ -312,6 +331,19 @@ def brief(tickers, dry_run=False, now=None, today=None):
         out.append("")
     out.append("Leads to read, not orders. Nothing here places a trade. Not financial advice.")
     return "\n".join(out) + "\n"
+
+
+def save_brief(folder, today, text):
+    """Write trader/briefs/<date>.md. A second run on the same day only has what is
+    new since the first, so it is added below it, never written over it."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "%s.md" % today)
+    mode = "a" if os.path.isfile(path) else "w"
+    with open(path, mode, encoding="utf-8") as fh:
+        if mode == "a":
+            fh.write("\n---\n\n")
+        fh.write(text)
+    return path
 
 
 # ---------------------------------------------------------------- the week
@@ -400,7 +432,7 @@ def section_week_prices(tickers, start, today, history=WEEK_HISTORY):
 
 
 def week(tickers, today=None, days=7, folder="trader/briefs"):
-    today = today or _dt.date.today().isoformat()
+    today = today or ny_today()
     start = (_dt.date.fromisoformat(today) - _dt.timedelta(days=days)).isoformat()
     briefs = week_briefs(folder, (_dt.date.fromisoformat(start) + _dt.timedelta(days=1)).isoformat(), today)
     out = ["# The week to %s: %s" % (today, ", ".join(tickers)), "",
@@ -525,7 +557,7 @@ def main(argv=None):
         if not tickers:
             print("The watchlist is empty: morning.py watch add NVDA AAPL", file=sys.stderr)
             return 2
-        today = a.today or _dt.date.today().isoformat()
+        today = a.today or ny_today()
         text = week(tickers, today, a.days, a.out or "trader/briefs")
         sys.stdout.write(text)
         if a.out:
@@ -548,13 +580,11 @@ def main(argv=None):
     if not tickers:
         print("The watchlist is empty: morning.py watch add NVDA AAPL", file=sys.stderr)
         return 2
-    today = (a.now or _dt.date.today().isoformat())[:10]
+    today = (a.now or ny_today())[:10]
     text = brief(tickers, a.dry_run, a.now, today)
     sys.stdout.write(text)
     if a.out and not a.dry_run:
-        os.makedirs(a.out, exist_ok=True)
-        with open(os.path.join(a.out, "%s.md" % today), "w", encoding="utf-8") as fh:
-            fh.write(text)
+        save_brief(a.out, today, text)
     return 0
 
 

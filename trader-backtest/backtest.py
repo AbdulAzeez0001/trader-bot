@@ -49,6 +49,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -338,12 +339,25 @@ def signals_pelosi(reports, members=None, stocks_only=True):
         flat.extend(rep if isinstance(rep, list) else [rep])
     members = [m.lower() for m in (members or [])]
     events, skipped = [], 0
-    for rep in flat:
+    # an amendment restates its original report: a trade counts once, at its first public date
+    seen = {}
+    for rep in sorted(flat, key=lambda x: (x.get("filed") or "", str(x.get("doc_id")))):
         who = rep.get("name") or rep.get("member") or "?"
         if members and not any(m in who.lower() for m in members):
             continue
         filed = rep.get("filed")
+        rows = []
         for r in rep.get("rows", []):
+            opt = r.get("option") or {}
+            k = (re.sub(r"[^a-z]", "", who.lower().replace("hon.", "").replace("sen.", "")),
+                 (r.get("ticker") or "").upper(), r.get("date"), r.get("type"), r.get("amount"),
+                 r.get("owner"), opt.get("kind"), opt.get("strike"), opt.get("expires"))
+            if k in seen and seen[k] != rep.get("doc_id"):
+                skipped += 1
+                continue
+            seen[k] = rep.get("doc_id")
+            rows.append(r)
+        for r in rows:
             kind = {"P": "buy", "S": "sell"}.get(r.get("type"))  # partial sales: kept
             opt = r.get("option")
             is_opt = bool(opt) or r.get("asset_type") == "OP"
@@ -365,8 +379,8 @@ def signals_pelosi(reports, members=None, stocks_only=True):
                            "doc_id": rep.get("doc_id")})
     events.sort(key=lambda ev: (ev["public"], ev["actual"], ev["ticker"]))
     return {"kind": "events", "source": "pelosi", "signals": events,
-            "notes": ["%d rows skipped (partial sales, exchanges, options, non-stock assets "
-                      "or no ticker)" % skipped]
+            "notes": ["%d rows skipped (repeats in amendments, partial sales, exchanges, options, "
+                      "non-stock assets or no ticker)" % skipped]
             if skipped else []}
 
 
