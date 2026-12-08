@@ -284,6 +284,26 @@ class Berkshire(Tmp):
         self.assertIn("GOOGL", bought_q2)
 
 
+class OddReplies(unittest.TestCase):
+    def test_stooq_row_with_extra_cells(self):
+        text = "Date,Open,High,Low,Close,Volume\n2026-01-02,1,1,1,10.5,100\n2026-01-05,1,1,1,11,100,junk,more\n"
+        # the extra cells are dropped; the date and close of that row are still read
+        self.assertEqual(bt.parse_stooq_hist(text, "X"), [(bt.d("2026-01-02"), 10.5, 10.5),
+                                                         (bt.d("2026-01-05"), 11.0, 11.0)])
+
+    def test_an_unreadable_reply_is_one_missing_ticker(self):
+        from unittest import mock
+
+        def fake(sym, start, end, src, offline):
+            if sym == "ODD":
+                raise AttributeError("'list' object has no attribute 'strip'")
+            return [("2026-01-02", 1.0, 1.0)]
+        with mock.patch.object(bt, "download_history", side_effect=fake):
+            got, missing, _ = bt.fetch_histories(["ODD", "OK"], "2026-01-01", "2026-01-31", source="yahoo", pause=0)
+        self.assertEqual(sorted(got), ["OK"])
+        self.assertIn("could not read the reply", missing["ODD"][0])
+
+
 class SavesAsItGoes(unittest.TestCase):
     def test_each_ticker_is_handed_over_as_it_arrives(self):
         from unittest import mock

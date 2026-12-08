@@ -126,7 +126,8 @@ def parse_stooq_hist(text, sym):
     rows = list(csv.DictReader(io.StringIO(text.strip())))
     out = []
     for r in rows:
-        r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+        # a row with more cells than the header puts the extras in a list under None: skip those
+        r = {k.strip().lower(): (v or "").strip() for k, v in r.items() if isinstance(k, str) and not isinstance(v, list)}
         try:
             c = float(r.get("close", ""))
             out.append((d(r["date"]), c, c))
@@ -266,6 +267,9 @@ def fetch_histories(tickers, start, end, source="auto", offline=None, feed="sip"
                     keep(t, download_history(t, start, end, src, offline), src)
                 except BacktestError as exc:
                     why.setdefault(t, []).append("%s: %s" % (src, exc))
+                except (ValueError, TypeError, AttributeError, KeyError, IndexError) as exc:
+                    # one odd reply must not end a download of thousands
+                    why.setdefault(t, []).append("%s: could not read the reply (%s)" % (src, exc))
                 if log and every and (i + 1) % every == 0:
                     log("%s: %d of %d tried, %d saved so far" % (src, i + 1, len(left), len(got)))
         left = [t for t in left if t not in got]
