@@ -284,5 +284,25 @@ class Berkshire(Tmp):
         self.assertIn("GOOGL", bought_q2)
 
 
+class SavesAsItGoes(unittest.TestCase):
+    def test_each_ticker_is_handed_over_as_it_arrives(self):
+        from unittest import mock
+        seen, logs = [], []
+
+        def fake(sym, start, end, src, offline):
+            if sym == "BAD":
+                raise bt.BacktestError("no data")
+            if sym == "BOOM":
+                raise KeyboardInterrupt  # the run is stopped half way
+            return [("2026-01-02", 1.0, 1.0)]
+        with mock.patch.object(bt, "download_history", side_effect=fake):
+            with self.assertRaises(KeyboardInterrupt):
+                bt.fetch_histories(["AAA", "BAD", "BBB", "BOOM", "CCC"], "2026-01-01", "2026-01-31",
+                                   source="yahoo", pause=0, on_got=lambda t, r, s: seen.append((t, s)),
+                                   log=logs.append, every=2)
+        self.assertEqual(seen, [("AAA", "yahoo"), ("BBB", "yahoo")])  # kept before the stop
+        self.assertEqual(logs, ["yahoo: 2 of 5 tried, 1 saved so far"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -227,10 +227,19 @@ def source_order(source, offline=None):
     return (["alpaca"] if has else []) + ["yahoo", "stooq"]
 
 
-def fetch_histories(tickers, start, end, source="auto", offline=None, feed="sip", pause=PAUSE):
-    """{SYM: rows} for every ticker some source has, {SYM: [why]} for the rest, and notes."""
+def fetch_histories(tickers, start, end, source="auto", offline=None, feed="sip", pause=PAUSE,
+                    on_got=None, log=None, every=50):
+    """{SYM: rows} for every ticker some source has, {SYM: [why]} for the rest, and notes.
+
+    on_got(ticker, rows, source) runs as each ticker arrives, so a long download
+    can save as it goes; log(message) gets a progress line every `every` tickers."""
     got, why, notes = {}, {}, []
     left = [t.upper() for t in tickers]
+
+    def keep(t, rows, src):
+        got[t] = (rows, src)
+        if on_got:
+            on_got(t, rows, src)
     for src in source_order(source, offline):
         if not left:
             break
@@ -245,7 +254,7 @@ def fetch_histories(tickers, start, end, source="auto", offline=None, feed="sip"
             for t, rows in hist.items():
                 rows = [r for r in rows if start <= r[0] <= end]
                 if rows:
-                    got[t] = (rows, "alpaca")
+                    keep(t, rows, "alpaca")
             for t in left:
                 if t not in got and not why.get(t):
                     why.setdefault(t, []).append("alpaca: no bars")
@@ -254,9 +263,11 @@ def fetch_histories(tickers, start, end, source="auto", offline=None, feed="sip"
                 if i and pause and not offline:
                     time.sleep(pause)
                 try:
-                    got[t] = (download_history(t, start, end, src, offline), src)
+                    keep(t, download_history(t, start, end, src, offline), src)
                 except BacktestError as exc:
                     why.setdefault(t, []).append("%s: %s" % (src, exc))
+                if log and every and (i + 1) % every == 0:
+                    log("%s: %d of %d tried, %d saved so far" % (src, i + 1, len(left), len(got)))
         left = [t for t in left if t not in got]
     return got, {t: why.get(t, []) for t in left}, notes
 
@@ -863,11 +874,16 @@ def _run(a):
             raise BacktestError("give --start or --signals")
         end = d(a.end) if a.end else _dt.date.today()
         need = [t for t in tickers if a.refresh or not covers(a.history, t, start, end)]
-        got, missing, notes = fetch_histories(need, start, end, a.source, a.offline, a.feed)
+        if len(need) < len(tickers):
+            print("%d of %d tickers already have history; downloading %d" % (
+                len(tickers) - len(need), len(tickers), len(need)), flush=True)
         used = {}
-        for t, (rows, src) in got.items():
+
+        def save(t, rows, src):  # each one as it arrives: a stopped run keeps what it got
             write_history(a.history, t, rows)
             used[src] = used.get(src, 0) + 1
+        got, missing, notes = fetch_histories(need, start, end, a.source, a.offline, a.feed,
+                                              on_got=save, log=lambda m: print(m, flush=True))
         ok = len(tickers) - len(missing)
         print("%d of %d tickers have history in %s (%s to %s)%s" % (
             ok, len(tickers), a.history, start, end,
