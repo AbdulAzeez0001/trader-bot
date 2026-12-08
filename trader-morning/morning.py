@@ -11,6 +11,7 @@ is set up. Each tool keeps its own memory, so an item shows once.
     python3 morning.py watch remove TSLA
     python3 morning.py brief                       # the brief; saved to trader/briefs/<date>.md
     python3 morning.py brief --dry-run             # look without marking anything as seen
+    python3 morning.py week                        # Friday: the week on one page
     python3 morning.py sync pull --repo ../trader-bot-data   # restore from a PRIVATE git repo
     python3 morning.py sync push --repo ../trader-bot-data   # save there after the brief
 
@@ -18,6 +19,7 @@ It reads; it never trades. Not financial advice.
 """
 
 import argparse
+import csv
 import datetime as _dt
 import json
 import os
@@ -35,6 +37,7 @@ TOOLS = {
     "score": os.path.join(ROOT, "trader-pelosi", "score.py"),
     "x": os.path.join(ROOT, "trader-x", "xbuzz.py"),
     "analyst": os.path.join(ROOT, "trader-analyst", "facts.py"),
+    "backtest": os.path.join(ROOT, "trader-backtest", "backtest.py"),
 }
 WATCHLIST = "trader/watchlist.json"
 MAX_NEWS = 4  # per ticker
@@ -300,6 +303,120 @@ def brief(tickers, dry_run=False, now=None, today=None):
     return "\n".join(out) + "\n"
 
 
+# ---------------------------------------------------------------- the week
+
+WEEK_HISTORY = "trader/cache/week"  # its own folder: never overwrite the backtest's long histories
+# brief section -> which of its lines a weekly page keeps
+WEEK_KEEP = [("Price alerts", lambda l: l.startswith("ALERT")),
+             ("News and filings", lambda l: " FILING: " in l),
+             ("Insider trades", lambda l: not l.startswith("Insiders:")),
+             ("Congress", lambda l: not l.startswith("Congress:")),
+             ("X", lambda l: not l.startswith("X:"))]
+
+
+def parse_brief(text):
+    """{section title: [lines]} from a saved brief. Indented lines join the line above."""
+    out, cur = {}, None
+    for raw in text.splitlines():
+        if raw.startswith("## "):
+            cur = out.setdefault(raw[3:].strip(), [])
+        elif cur is not None and raw.startswith("- "):
+            cur.append(raw[2:].strip())
+        elif cur is not None and raw.startswith("  ") and raw.strip() and cur:
+            cur[-1] += " | " + raw.strip()
+    return out
+
+
+def week_briefs(folder, start, end):
+    """Saved daily briefs dated start..end, oldest first: [(date, sections)]."""
+    found = []
+    if not os.path.isdir(folder):
+        return found
+    for name in sorted(os.listdir(folder)):
+        day = name[:-3]
+        if name.endswith(".md") and len(day) == 10 and start <= day <= end:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                found.append((day, parse_brief(fh.read())))
+    return found
+
+
+def read_closes(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                v = row.get("adjclose") or row.get("close")
+                if v:
+                    out.append((row["date"], float(v)))
+    except (OSError, ValueError):
+        return []
+    return out
+
+
+def week_change(closes, start):
+    """(first close on or before start, last close, % change), or None."""
+    before = [c for c in closes if c[0] <= start]
+    if not before or not closes:
+        return None
+    a, b = before[-1], closes[-1]
+    return a, b, 100.0 * (b[1] / a[1] - 1)
+
+
+def section_week_prices(tickers, start, today, history=WEEK_HISTORY):
+    names = tickers + ["SPY"]
+    fetch_from = (_dt.date.fromisoformat(start) - _dt.timedelta(days=10)).isoformat()
+    _, _, err = run_tool("backtest", ["prices"] + names + ["--start", fetch_from, "--end", today,
+                                                           "--history", history, "--refresh"])
+    moves = {}
+    for t in names:
+        ch = week_change(read_closes(os.path.join(history, "%s.csv" % t)), start)
+        if ch:
+            moves[t] = ch
+    if not moves:
+        return ["Prices: unavailable (%s)." % _err(err, "no history")]
+    spy = moves.get("SPY")
+    out = []
+    for t in tickers:
+        if t not in moves:
+            out.append("%s: no prices" % t)
+            continue
+        a, b, pct = moves[t]
+        vs = " (%+.1f points vs SPY)" % (pct - spy[2]) if spy else ""
+        out.append("%s %+.1f%%%s: $%.2f on %s to $%.2f on %s" % (t, pct, vs, a[1], a[0], b[1], b[0]))
+    if spy:
+        out.append("SPY %+.1f%%" % spy[2])
+    return out
+
+
+def week(tickers, today=None, days=7, folder="trader/briefs"):
+    today = today or _dt.date.today().isoformat()
+    start = (_dt.date.fromisoformat(today) - _dt.timedelta(days=days)).isoformat()
+    briefs = week_briefs(folder, (_dt.date.fromisoformat(start) + _dt.timedelta(days=1)).isoformat(), today)
+    out = ["# The week to %s: %s" % (today, ", ".join(tickers)), "",
+           "From %d daily brief(s)%s." % (len(briefs), ": " + ", ".join(d for d, _ in briefs) if briefs else
+                                         "; none saved this week, so only prices and earnings"), ""]
+    out += ["## Prices"] + ["- " + l for l in section_week_prices(tickers, start, today)] + [""]
+    headlines = 0
+    for title, keep in WEEK_KEEP:
+        seen, lines = set(), []
+        for day, sec in briefs:
+            for l in sec.get(title, []):
+                if title == "News and filings" and " FILING: " not in l:
+                    headlines += 1
+                if keep(l) and l not in seen:
+                    seen.add(l)
+                    lines.append("%s: %s" % (day[5:], l))
+        out.append("## " + title)
+        out += ["- " + l for l in lines] or ["- nothing this week"]
+        if title == "News and filings" and headlines:
+            out.append("- plus %d headline(s) in the daily briefs" % headlines)
+        out.append("")
+    earn = section_earnings(tickers, today)
+    out += ["## Earnings ahead"] + ["- " + l for l in earn] + [""]
+    out.append("A summary of leads, not orders. Nothing here places a trade. Not financial advice.")
+    return "\n".join(out) + "\n"
+
+
 # ---------------------------------------------------------------- sync with a private repo
 
 # small files that cannot be rebuilt: what you watch, your rules, what you have seen
@@ -372,6 +489,11 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="do not mark anything as seen")
     p.add_argument("--now", help="ISO time for the market clock, for reproducible runs")
     p.add_argument("--out", default="trader/briefs", help="folder for <date>.md ('' to skip)")
+    p = sub.add_parser("week", help="the week on one page, from the saved briefs")
+    p.add_argument("--file", default=WATCHLIST)
+    p.add_argument("--days", type=int, default=7)
+    p.add_argument("--today", help="YYYY-MM-DD, for reproducible runs")
+    p.add_argument("--out", default="trader/briefs", help="folder for week-<date>.md ('' to skip)")
     p = sub.add_parser("sync", help="restore from or save to a PRIVATE git repo")
     p.add_argument("action", choices=["pull", "push"])
     p.add_argument("--repo", required=True, help="a local clone of your private data repo")
@@ -388,6 +510,18 @@ def main(argv=None):
             return 1
         return 0
     tickers = load_watchlist(a.file)
+    if a.cmd == "week":
+        if not tickers:
+            print("The watchlist is empty: morning.py watch add NVDA AAPL", file=sys.stderr)
+            return 2
+        today = a.today or _dt.date.today().isoformat()
+        text = week(tickers, today, a.days, a.out or "trader/briefs")
+        sys.stdout.write(text)
+        if a.out:
+            os.makedirs(a.out, exist_ok=True)
+            with open(os.path.join(a.out, "week-%s.md" % today), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return 0
     if a.cmd == "watch":
         if a.action == "add":
             for t in a.tickers:

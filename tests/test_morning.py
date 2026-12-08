@@ -214,6 +214,84 @@ class Brief(unittest.TestCase):
         self.assertIn("--today", calls[0][1])
 
 
+DAY1 = """# Morning brief, 2026-12-07: NVDA, AAPL
+
+## Price alerts
+- ALERT: NVDA below $117
+
+## News and filings
+- NVDA FILING: NVIDIA filed a 8-K: results https://sec/x
+- NVDA: headline one
+
+## Insider trades
+- Insiders: no new open-market trades.
+
+## Congress
+- NVDA: Hon. A, purchase, $1,001 - $15,000, traded 2026-11-20, filed 2026-12-05
+  Track record: B.
+
+## X
+- X: nothing new.
+"""
+DAY2 = DAY1.replace("2026-12-07", "2026-12-08").replace("headline one", "headline two")
+
+
+class Week(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old = os.getcwd()
+        os.chdir(self.dir)
+        os.makedirs("trader/briefs")
+        for day, text in (("2026-11-30", DAY1), ("2026-12-07", DAY1), ("2026-12-08", DAY2)):
+            with open("trader/briefs/%s.md" % day, "w") as fh:
+                fh.write(text)
+        with open("trader/briefs/week-2026-12-04.md", "w") as fh:
+            fh.write("# an older weekly page is not a daily brief\n")
+
+    def tearDown(self):
+        os.chdir(self.old)
+        shutil.rmtree(self.dir)
+
+    def test_parse_brief(self):
+        sec = mo.parse_brief(DAY1)
+        self.assertEqual(sec["Price alerts"], ["ALERT: NVDA below $117"])
+        self.assertEqual(sec["Congress"], ["NVDA: Hon. A, purchase, $1,001 - $15,000, traded 2026-11-20, "
+                                           "filed 2026-12-05 | Track record: B."])
+
+    def test_week_change(self):
+        closes = [("2026-11-28", 100.0), ("2026-12-01", 110.0), ("2026-12-08", 99.0)]
+        a, b, pct = mo.week_change(closes, "2026-12-01")
+        self.assertEqual((a[0], b[0], round(pct, 1)), ("2026-12-01", "2026-12-08", -10.0))
+        self.assertEqual(mo.week_change(closes, "2026-11-29")[0][0], "2026-11-28")  # a weekend: the close before
+        self.assertIsNone(mo.week_change(closes, "2026-11-01"))
+
+    def test_week_page(self):
+        os.makedirs(mo.WEEK_HISTORY)
+        for t, rows in (("NVDA", [("2026-12-01", 150.0), ("2026-12-08", 120.0)]),
+                        ("SPY", [("2026-12-01", 600.0), ("2026-12-08", 594.0)])):
+            with open(os.path.join(mo.WEEK_HISTORY, t + ".csv"), "w") as fh:
+                fh.write("date,close,adjclose\n" + "".join("%s,%s,%s\n" % (d, c, c) for d, c in rows))
+        earn = {"earnings": [{"ticker": "NVDA", "next": {"estimate": "2027-02-24", "days_until": 78,
+                                                         "days_since_last": 21, "last": "2026-11-17",
+                                                         "window": ["2027-02-17", "2027-03-03"]}}]}
+        calls = []
+        with mock.patch.object(mo, "run_tool", fake({"backtest": (0, None, ""), "analyst": (0, earn, "")}, calls)):
+            text = mo.week(["NVDA", "AAPL"], today="2026-12-08")
+        self.assertIn("From 2 daily brief(s): 2026-12-07, 2026-12-08.", text)  # not 11-30, not the weekly page
+        self.assertIn("NVDA -20.0% (-19.0 points vs SPY): $150.00 on 2026-12-01 to $120.00 on 2026-12-08", text)
+        self.assertIn("AAPL: no prices", text)
+        self.assertEqual(text.count("ALERT: NVDA below $117"), 1)  # the same line on two days shows once
+        self.assertIn("12-07: NVDA FILING", text)
+        self.assertIn("plus 2 headline(s)", text)
+        self.assertIn("## Insider trades\n- nothing this week", text)
+        self.assertIn("next report around 2027-02-24", text)
+        # prices go to their own folder and are refetched, never into the backtest's history
+        bt = [a for n, a in calls if n == "backtest"][0]
+        self.assertEqual(bt[bt.index("--history") + 1], mo.WEEK_HISTORY)
+        self.assertIn("--refresh", bt)
+        self.assertIn("SPY", bt)
+
+
 class Saving(unittest.TestCase):
     def test_brief_is_saved_by_date_unless_dry_run(self):
         d = tempfile.mkdtemp()

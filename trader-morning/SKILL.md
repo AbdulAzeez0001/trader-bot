@@ -79,6 +79,18 @@ the brief goes on.
   which is the earliest you could have copied them.
 - Prices are delayed. Your broker's price is the one that fills.
 
+## The week
+
+```bash
+python3 trader-morning/morning.py week     # saves trader/briefs/week-<date>.md
+```
+
+One page for Friday: each stock's move over the week against SPY (fresh
+prices, kept in trader/cache/week so the backtest's histories are never
+touched), then every alert that rang, SEC filing, insider trade, Congress
+trade and X catalyst from the week's saved briefs, each once, and the
+estimated earnings dates ahead.
+
 ## Keeping it between sessions
 
 A cloud container can be reset. To keep the watchlist, alerts, what you
