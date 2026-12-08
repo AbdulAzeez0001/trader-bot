@@ -338,3 +338,16 @@ class SavesAsItGoes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FetchErrors(unittest.TestCase):
+    def test_connection_reset_is_a_backtest_error(self):
+        from unittest import mock
+
+        def boom(*a, **k):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+        with mock.patch.object(bt.urllib.request, "urlopen", boom):
+            with self.assertRaises(bt.BacktestError) as cm:
+                bt.fetch("https://query1.finance.yahoo.com/v8/finance/chart/X?a=1")
+        self.assertIn("lost the connection", str(cm.exception))

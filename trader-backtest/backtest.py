@@ -44,6 +44,7 @@ import argparse
 import csv
 import datetime as _dt
 import glob
+import http.client
 import importlib.util
 import io
 import json
@@ -148,6 +149,9 @@ def fetch(url, timeout=30):
         raise BacktestError("%s answered HTTP %d" % (url.split("?")[0], e.code))
     except urllib.error.URLError as e:
         raise BacktestError("could not reach %s: %s" % (url.split("/")[2], e.reason))
+    except (OSError, http.client.HTTPException) as e:
+        # A reset or timeout mid-read is one missing ticker, not the end of the run.
+        raise BacktestError("lost the connection to %s: %s" % (url.split("/")[2], e))
 
 
 def download_history(sym, start, end, source="yahoo", offline=None):
