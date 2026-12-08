@@ -310,10 +310,19 @@ def signals_pelosi(reports, members=None, stocks_only=True):
         filed = rep.get("filed")
         for r in rep.get("rows", []):
             kind = {"P": "buy", "S": "sell"}.get(r.get("type"))  # partial sales: kept
-            if not kind or not r.get("ticker") or not r.get("date") or not filed:
+            opt = r.get("option")
+            is_opt = bool(opt) or r.get("asset_type") == "OP"
+            if is_opt and not stocks_only:
+                # a bought call joins the portfolio like the stock; puts, exercises and
+                # option sales cannot be copied by a long-only portfolio
+                if not (r.get("type") == "P" and opt and opt.get("kind") == "call"
+                        and not opt.get("exercised")):
+                    skipped += 1
+                    continue
+            elif is_opt or r.get("asset_type") not in (None, "ST"):
                 skipped += 1
                 continue
-            if stocks_only and (r.get("asset_type") not in (None, "ST") or r.get("option")):
+            if not kind or not r.get("ticker") or not r.get("date") or not filed:
                 skipped += 1
                 continue
             events.append({"actual": r["date"], "public": filed, "ticker": r["ticker"].upper(),
@@ -619,7 +628,8 @@ def _parser():
     p = sub.add_parser("signals-pelosi", help="buy and sell events from PTR reports")
     p.add_argument("reports", nargs="+", help="ptr.py --json output files (globs are fine)")
     p.add_argument("--member", action="append", help="only this member (repeatable)")
-    p.add_argument("--with-options", action="store_true", help="keep option rows (as the stock)")
+    p.add_argument("--with-options", action="store_true",
+                   help="bought calls join as the stock (puts and exercises stay out)")
     p.add_argument("--out", default="trader/backtest/signals.json")
 
     p = sub.add_parser("prices", help="download daily price history into trader/history/")

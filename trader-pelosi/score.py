@@ -17,18 +17,27 @@ How a trade is scored:
   - Excess = the stock's return minus SPY's over exactly those days. For a
     sale (with --sales), the sign flips: a sale scores well if the stock then
     lagged SPY.
-  - Options, exchanges, partial sales and rows without a ticker or a price
-    history are left out, and counted.
+  - Options count by default: a bought call as a bet the stock rises, a bought
+    put as a bet it falls (scored like a sale). The score is the STOCK's move,
+    not the option's profit, which is bigger either way. Exercises are not
+    counted (the decision was the original purchase), nor are option sales.
+    --stocks-only leaves every option out.
+  - Exchanges, partial sales and rows without a ticker or a price history are
+    left out, and counted by reason.
   - A trade whose horizon runs past the price history is still open and
     not scored.
 
 How a member is scored:
-  - mean excess, median, hit rate (share of trades that beat SPY), and a
-    t-statistic (mean / (sd / sqrt(n))).
-  - score = mean excess * n / (n + 10): a few lucky trades cannot top the
-    table. Grade "proven" needs at least --min-trades trades, a positive score
-    and a t-statistic of 2 or more; "promising" is positive with t >= 1;
-    "no edge" is the rest; "too few" is under --min-trades.
+  - mean excess, median and hit rate (share of trades that beat SPY) over
+    trades.
+  - Trades in one report share the same days and rise and fall together, so
+    they are not independent bets. The t-statistic and the score therefore
+    count REPORTS: each report's trades are averaged into one result, and
+    t = mean / (sd / sqrt(reports)).
+  - score = mean per report * k / (k + 10), k = reports: a few lucky reports
+    cannot top the table. Grade "proven" needs at least --min-trades reports
+    (filings with a scored trade), a positive score and t of 2 or more; "promising" is positive with t >= 1;
+    "no edge" is the rest; "too few" is under --min-trades reports.
 
 Honest limits:
   - Past trades do not predict future ones, and a ranked list of many members
@@ -91,20 +100,56 @@ def member_key(name):
 
 # ---------------------------------------------------------------- trades
 
-def trades_from_reports(reports, sales=False):
-    """Scorable rows (stock buys, and full sales if asked) plus a count of the rest."""
+def classify(r, sales=False, options=True):
+    """(side, via) for a PTR row, or (None, why it is left out).
+
+    A bought call is a bet the stock goes up (side "buy"); a bought put is a
+    bet it goes down (side "sell", scored like a sale). An exercise turns an
+    old option into stock: the decision was the original purchase, so it is
+    not counted again. Option sales close earlier bets and are left out."""
+    kind = r.get("type")
+    if not r.get("ticker"):
+        return None, "no ticker"
+    opt = r.get("option")
+    if opt or r.get("asset_type") == "OP":
+        if not options:
+            return None, "option (--stocks-only)"
+        if opt and opt.get("exercised"):
+            return None, "option exercise"
+        if kind != "P":
+            return None, "option sale"
+        k = (opt or {}).get("kind")
+        if k == "call":
+            return "buy", "call"
+        if k == "put":
+            return "sell", "put"
+        return None, "option of unknown kind"
+    if r.get("asset_type") not in (None, "ST"):
+        return None, "not a stock"
+    if kind == "P":
+        return "buy", "stock"
+    if kind == "S":
+        return ("sell", "stock") if sales else (None, "sale (no --sales)")
+    if kind == "S (partial)":
+        return None, "partial sale"
+    return None, "exchange or other"
+
+
+def trades_from_reports(reports, sales=False, options=True, reasons=None):
+    """Scorable rows plus a count of the rest (reasons, if given, gets the why)."""
     out, skipped = [], 0
     for rep in reports:
         who, filed = rep.get("name"), rep.get("filed")
         for r in rep.get("rows", []):
-            side = {"P": "buy", "S": "sell"}.get(r.get("type"))
-            if (side is None or (side == "sell" and not sales) or not r.get("ticker")
-                    or r.get("option") or r.get("asset_type") not in (None, "ST")
-                    or not filed or not who):
+            side, via = classify(r, sales, options)
+            if side is None or not filed or not who:
                 skipped += 1
+                if reasons is not None:
+                    why = via if side is None else "no filing date or name"
+                    reasons[why] = reasons.get(why, 0) + 1
                 continue
             out.append({"member": who, "key": member_key(who), "ticker": r["ticker"].upper(),
-                        "side": side, "traded": r.get("date"), "filed": filed,
+                        "side": side, "via": via, "traded": r.get("date"), "filed": filed,
                         "amount_low": r.get("amount_low"), "doc_id": rep.get("doc_id")})
     return out, skipped
 
@@ -168,16 +213,26 @@ def score_members(trades, history_dir, horizon=HORIZON, lag=1, until=None, bench
         xs = [x["excess_pct"] for x in m["trades"]]
         n = len(xs)
         mean = sum(xs) / n
-        sd = statistics.stdev(xs) if n > 1 else None
-        t_stat = round(mean / (sd / math.sqrt(n)), 2) if sd else None
-        score = round(mean * n / (n + shrink), 2)
-        members.append({"key": key, "member": m["member"], "trades": n,
+        # trades filed in one report share the same days and move together, so the
+        # statistics count reports: each report's trades are averaged into one result
+        per = {}
+        for x in m["trades"]:
+            per.setdefault(x.get("doc_id") or x["filed"], []).append(x["excess_pct"])
+        fs = [sum(v) / len(v) for v in per.values()]
+        k = len(fs)
+        fmean = sum(fs) / k
+        sd = statistics.stdev(fs) if k > 1 else None
+        t_stat = round(fmean / (sd / math.sqrt(k)), 2) if sd else None
+        score = round(fmean * k / (k + shrink), 2)
+        members.append({"key": key, "member": m["member"], "trades": n, "filings": k,
+                        "mean_per_filing_pct": round(fmean, 2),
                         "buys": sum(1 for x in m["trades"] if x["side"] == "buy"),
+                        "via_options": sum(1 for x in m["trades"] if x.get("via") in ("call", "put")),
                         "mean_excess_pct": round(mean, 2),
                         "median_excess_pct": round(statistics.median(xs), 2),
                         "hit_rate_pct": round(100.0 * sum(1 for x in xs if x > 0) / n, 1),
                         "t_stat": t_stat, "score": score,
-                        "grade": grade(n, score, t_stat, min_trades),
+                        "grade": grade(k, score, t_stat, min_trades),
                         "best": max(m["trades"], key=lambda x: x["excess_pct"]),
                         "worst": min(m["trades"], key=lambda x: x["excess_pct"]),
                         "last_filed": max(x["filed"] for x in m["trades"])})
@@ -207,10 +262,12 @@ def track_record(scores, name):
     m = scores.get(member_key(name))
     if not m:
         return "Track record: not scored yet (no past trades with prices)."
-    return ("Track record: %s. %d scored trade(s), %+.2f points vs SPY on average after the filing, "
-            "beat SPY %.0f%% of the time%s." % (
-                m["grade"].upper(), m["trades"], m["mean_excess_pct"], m["hit_rate_pct"],
-                ", t %.1f" % m["t_stat"] if m["t_stat"] is not None else ""))
+    return ("Track record: %s. %d scored trade(s) in %d report(s), %+.2f points vs SPY on average after the filing, "
+            "beat SPY %.0f%% of the time%s%s." % (
+                m["grade"].upper(), m["trades"], m.get("filings", m["trades"]),
+                m["mean_excess_pct"], m["hit_rate_pct"],
+                ", t %.1f" % m["t_stat"] if m["t_stat"] is not None else "",
+                " (%d via options)" % m["via_options"] if m.get("via_options") else ""))
 
 
 # ---------------------------------------------------------------- collect
@@ -260,11 +317,13 @@ def render(res):
            "was filed, vs %s (prices to %s)%s" % (
                res["horizon_days"], res["benchmark"], res["as_of"],
                ", trades filed on or before %s" % res["until"] if res["until"] else ""), "",
-           "%-28s %-9s %6s %8s %8s %6s %6s %7s" % ("member", "grade", "trades", "mean", "median",
-                                                  "hits", "t", "score")]
+           "%-28s %-9s %7s %6s %5s %8s %8s %6s %6s %7s" % (
+               "member", "grade", "reports", "trades", "opts", "mean", "median", "hits", "t",
+               "score")]
     for m in res["members"]:
-        out.append("%-28s %-9s %6d %+7.2f%% %+7.2f%% %5.0f%% %6s %+7.2f" % (
-            m["member"][:28], m["grade"], m["trades"], m["mean_excess_pct"],
+        out.append("%-28s %-9s %7d %6d %5d %+7.2f%% %+7.2f%% %5.0f%% %6s %+7.2f" % (
+            m["member"][:28], m["grade"], m["filings"], m["trades"], m.get("via_options", 0),
+            m["mean_excess_pct"],
             m["median_excess_pct"], m["hit_rate_pct"],
             "%.1f" % m["t_stat"] if m["t_stat"] is not None else "n/a", m["score"]))
     if not res["members"]:
@@ -272,8 +331,10 @@ def render(res):
     u = res["unscored"]
     out += ["", "%d trades scored. Not scored: %d still open, %d without prices, %d after --until." % (
         res["scored_trades"], u["open"], u["no price"], u["after --until"]),
-        "mean / median: points vs SPY per trade. hits: share that beat SPY. score: mean shrunk "
-        "toward 0 for few trades. proven: t >= 2 with %d+ trades." % res["min_trades"],
+        "opts: trades that were bought calls or puts, scored on the stock's move. "
+        "mean / median: points vs SPY per trade. hits: share that beat SPY. t and score count "
+        "reports, not trades (one report's trades move together); score is the mean per report "
+        "shrunk toward 0 for few reports. proven: t >= 2 with %d+ reports." % res["min_trades"],
         "", "Read this first:",
         "  - Rank enough members and some will look good by luck. Score on one period "
         "(--until), then backtest the chosen ones on the period after it.",
@@ -305,7 +366,10 @@ def _parser():
     p.add_argument("--lag", type=int, default=1)
     p.add_argument("--until", help="only trades filed on or before this date")
     p.add_argument("--sales", action="store_true", help="also score full sales (sign flipped)")
-    p.add_argument("--min-trades", type=int, default=MIN_TRADES)
+    p.add_argument("--stocks-only", action="store_true",
+                   help="leave option trades out (default: bought calls and puts count)")
+    p.add_argument("--min-trades", type=int, default=MIN_TRADES,
+                   help="reports with a scored trade needed for a grade (default 5)")
     p.add_argument("--benchmark", default="SPY")
     p.add_argument("--out", default=SCORES, help="where ptr.py reads the scores (default %s)" % SCORES)
     p.add_argument("--json", action="store_true")
@@ -354,11 +418,14 @@ def _run(a):
         paths, reports = _read_reports(a.reports)
         if not reports:
             raise ScoreError("no reports found (%s). Run: score.py collect --year YYYY" % ", ".join(a.reports))
-        trades, skipped = trades_from_reports(reports, a.sales)
+        reasons = {}
+        trades, skipped = trades_from_reports(reports, a.sales, not a.stocks_only, reasons)
         res = score_members(trades, a.history, a.horizon, a.lag, a.until, a.benchmark.upper(),
                             a.min_trades)
         res["reports"] = len(reports)
         res["rows_left_out"] = skipped
+        res["left_out_by_reason"] = reasons
+        res["options_counted"] = not a.stocks_only
         if a.out:
             os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
             with open(a.out, "w", encoding="utf-8") as fh:
@@ -368,8 +435,8 @@ def _run(a):
             print(json.dumps(res, indent=2))
         else:
             sys.stdout.write(render(res))
-            print("(%d report(s); %d row(s) left out: options, exchanges, partial sales%s, no ticker)"
-                  % (len(reports), skipped, "" if a.sales else ", sales"))
+            print("(%d report(s). Left out: %s)" % (len(reports), ", ".join(
+                "%d %s" % (n, w) for w, n in sorted(reasons.items(), key=lambda x: -x[1])) or "nothing"))
         return 0
     if a.cmd == "top":
         scores = load_scores(a.scores)

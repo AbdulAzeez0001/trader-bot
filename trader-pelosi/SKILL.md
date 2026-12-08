@@ -114,10 +114,22 @@ python3 "${CLAUDE_SKILL_DIR}/ptr.py" new --min-grade promising    # alert only o
 
 - `collect` needs `pdftotext` (poppler), like `fetch`. It saves each PTR once
   in `trader/pelosi/reports/<DocID>.json`.
-- Grades: **proven** (5+ trades, positive score, t-statistic 2 or more),
-  **promising** (positive, t 1 or more), **no edge**, **too few** (under 5).
-  The score is the average beat over SPY pulled toward zero when there are
-  few trades, so one lucky trade cannot top the table.
+- **Options count**: a bought call is scored as a bet the stock rises, a
+  bought put as a bet it falls, both on the STOCK's move over the 90 days
+  (the option's own profit is bigger either way). Exercises are not counted
+  again: the decision was the original call purchase. `--stocks-only` leaves
+  options out. Members like Pelosi trade mostly calls, so without them there
+  is almost nothing to score.
+- **Reports, not trades**: trades in one PTR share the same days and move
+  together, so the t-statistic and the score count reports (each report's
+  trades averaged into one result). Six winning calls in one filing are one
+  good decision, not six.
+- Grades: **proven** (5+ reports, positive score, t 2 or more), **promising**
+  (positive, t 1 or more), **no edge**, **too few** (under 5 reports). The
+  score is the average beat over SPY per report, pulled toward zero when there
+  are few reports, so one lucky filing cannot top the table.
+- `backtest.py signals-pelosi --with-options` copies bought calls as the
+  stock; puts and exercises stay out (a long-only portfolio cannot copy them).
 - Once `trader/state/pelosi-scores.json` exists, `ptr.py new` prints a
   "Track record:" line under every new filing.
 - Say it plainly: rank 400 members and some will look great by luck. The

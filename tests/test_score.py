@@ -42,6 +42,55 @@ class Names(unittest.TestCase):
         self.assertEqual(sc.member_key("Hon. Lloyd Doggett Jr."), "doggett lloyd")
 
 
+def opt_row(kind, typ="P", exercised=False, ticker="UP1"):
+    return {"type": typ, "ticker": ticker, "asset_type": "OP" if not exercised else "ST",
+            "date": "2025-02-03", "option": {"contracts": 10, "kind": kind, "strike": 50.0,
+                                             "expires": "2026-01-16", "exercised": exercised}}
+
+
+class Options(unittest.TestCase):
+    def test_rules(self):
+        self.assertEqual(sc.classify(opt_row("call")), ("buy", "call"))
+        self.assertEqual(sc.classify(opt_row("put")), ("sell", "put"))
+        self.assertEqual(sc.classify(opt_row("call", exercised=True)), (None, "option exercise"))
+        self.assertEqual(sc.classify(opt_row("call", typ="S")), (None, "option sale"))
+        self.assertEqual(sc.classify(opt_row("call"), options=False),
+                         (None, "option (--stocks-only)"))
+        self.assertEqual(sc.classify({"type": "P", "ticker": "X", "asset_type": "OP"}),
+                         (None, "option of unknown kind"))
+        self.assertEqual(sc.classify({"type": "S (partial)", "ticker": "X", "asset_type": "ST"}),
+                         (None, "partial sale"))
+
+    def test_real_ptr_calls_count_and_exercises_do_not(self):
+        with open(os.path.join(PFIX, "ptr-20035143.txt"), encoding="utf-8") as fh:
+            rep = ptr.parse_ptr_text(fh.read())
+        reasons = {}
+        trades, _ = sc.trades_from_reports([rep], reasons=reasons)
+        stocks, _ = sc.trades_from_reports([rep], options=False)
+        self.assertGreater(len(trades), len(stocks))
+        self.assertTrue(any(t["via"] == "call" for t in trades))
+        self.assertTrue(all(t["side"] == "buy" for t in trades))
+
+    def test_put_scores_when_the_stock_falls(self):
+        d = tempfile.mkdtemp()
+        try:
+            hist = os.path.join(d, "h")
+            cal = weekdays(dt.date(2025, 1, 1), dt.date(2025, 12, 31))
+            bt.write_history(hist, "SPY", [(x, 100.0, 100.0) for x in cal])
+            bt.write_history(hist, "DN1", [(x, 50 * 0.999 ** i, 50 * 0.999 ** i)
+                                           for i, x in enumerate(cal)])
+            rep = report("Hon. Pat Putter", "P1", "2025-02-03", [])
+            rep["rows"] = [opt_row("put", ticker="DN1")]
+            trades, _ = sc.trades_from_reports([rep])
+            res = sc.score_members(trades, hist, min_trades=1)
+            m = res["members"][0]
+            self.assertGreater(m["mean_excess_pct"], 0)
+            self.assertEqual(m["via_options"], 1)
+            self.assertIn("(1 via options)", sc.track_record({m["key"]: m}, "Pat Putter"))
+        finally:
+            shutil.rmtree(d)
+
+
 class Scoring(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -111,6 +160,15 @@ class Scoring(unittest.TestCase):
         bo = [x for x in res["members"] if x["member"] == "Hon. Bo Sample"][0]
         self.assertEqual(bo["trades"], 12)
         self.assertEqual(bo["buys"], 6)
+
+    def test_one_report_of_many_trades_is_one_decision(self):
+        rep = report("Hon. Dee Batch", "D1", "2025-02-03",
+                     [("P", "UP%d" % k, "ST") for k in range(1, 7)])
+        trades, _ = sc.trades_from_reports([rep])
+        m = sc.score_members(trades, self.hist)["members"][0]
+        self.assertEqual((m["trades"], m["filings"]), (6, 1))
+        self.assertEqual(m["grade"], "too few")  # six winners, but one decision
+        self.assertIsNone(m["t_stat"])
 
     def test_until_keeps_the_future_out(self):
         trades, _ = sc.trades_from_reports(self.reports)
