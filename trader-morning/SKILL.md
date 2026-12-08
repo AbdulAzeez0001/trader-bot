@@ -1,0 +1,76 @@
+---
+name: trader-morning
+description: >-
+  The Morning Brief. Keeps a watchlist of stocks you follow but do not own
+  (trader/watchlist.json) and, once a day, runs the other skills on it and
+  puts only what is NEW on one page: whether the market is open, delayed
+  prices, price alerts that hit, 8-K filings and headlines, open-market
+  insider trades from Form 4, Congress trades in those stocks with each
+  member's track record, and X buzz when Grok is set up. Saves each brief to
+  trader/briefs/<date>.md. Reads only; it never trades. Use when the user
+  says "set up a watchlist", "add NVDA to my watchlist", "morning brief",
+  "what happened overnight", "brief me on my watchlist", or "every morning
+  tell me".
+---
+
+# The Morning Brief
+
+One page a day on the stocks you are watching. Each tool underneath keeps
+its own memory, so an item shows once: tomorrow's brief only has what is new
+since today's.
+
+## The watchlist
+
+```bash
+python3 trader-morning/morning.py watch add NVDA AAPL TSLA
+python3 trader-morning/morning.py watch list
+python3 trader-morning/morning.py watch remove TSLA
+```
+
+The list lives in `trader/watchlist.json`. Watching is not owning: stocks
+you hold go in `trader/portfolio.json`, which the risk, tax and rebalance
+skills read. The brief never touches that file.
+
+## The brief
+
+Run from the working folder (the one holding `trader/`):
+
+```bash
+python3 trader-morning/morning.py brief            # prints it, saves trader/briefs/<date>.md
+python3 trader-morning/morning.py brief --dry-run  # look without marking anything as seen
+```
+
+Sections, each from the skill that owns it:
+
+| Section | From | Shown when |
+|---|---|---|
+| Market | `trader-alerts` clock | always: open or closed, next open |
+| Prices | `trader-alerts` quote | always: delayed, with the move since the last close |
+| Price alerts | `trader-alerts` check | only if `trader/alerts.json` has rules |
+| News and filings | `trader-news` | 8-Ks first, then up to 4 headlines per stock |
+| Insider trades | `trader-copycat` form4 watch | open-market buys and sells; planned 10b5-1 sales marked; cluster buys |
+| Congress | `trader-pelosi` ptr new | trades in your stocks, with the member's track record from `score.py` |
+| X | `trader-x` scan | only if `XAI_API_KEY` is set, and only what changed |
+
+A section that cannot reach its source says so in one line and the rest of
+the brief goes on.
+
+## Reading it
+
+- The first brief shows a backlog (every Congress filing of the year that
+  touches your stocks, recent insider trades). After that it is only new.
+- Insider sales are common and mostly planned (10b5-1) or for taxes. Open
+  market buys, and above all several insiders buying together, say more.
+- Congress trades are disclosed up to 45 days late. The track record line
+  says whether that member's past trades beat SPY after the filing date,
+  which is the earliest you could have copied them.
+- Prices are delayed. Your broker's price is the one that fills.
+
+## Every morning
+
+In a Claude Code cloud session, ask: "run the morning brief every weekday
+at 8am" and give your time zone. The scheduled task runs `brief` from the
+working folder and replies with the page.
+
+Leads to read, not orders. Nothing here places a trade. Not financial
+advice.

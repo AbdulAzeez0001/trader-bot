@@ -1,9 +1,10 @@
 # trader-bot
 
 A fork of [trader-skill](https://github.com/Jakeschincariol/trader-skill)
-(MIT, by Jake Schincariol) with five additions: `trader-backtest`, Form 4
+(MIT, by Jake Schincariol) with six additions: `trader-backtest`, Form 4
 insider tracking in `trader-copycat`, Alpaca prices in `trader-alerts`,
-`trader-x` (X through Grok), and Congress track records in `trader-pelosi`.
+`trader-x` (X through Grok), Congress track records in `trader-pelosi`, and
+`trader-morning` (a watchlist and a daily brief).
 Results so far are in `docs/RESULTS.md`.
 
 ## Layout
