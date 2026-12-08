@@ -61,8 +61,36 @@ The full 2024 to 2026 ranking of every House member goes in section 4.
 
 ## 3. Fair test: picking investors by past results
 
-Pending: ranking the 23 bundled 13F filers on 2021 to 2023, then testing the
-top 3 on 2024 onward.
+Every bundled 13F filer (23), top 10 holdings, bought on the filing date.
+Ranked only on mid-2020 to 2023, then tested on 2024-01-01 to 2026-12-08,
+a period the ranking never saw. SPY returned +58.4% in the test.
+
+```
+python3 trader-backtest/backtest.py forward "trader/backtest/filers/*.json" --split 2024-01-01 --top 3
+```
+
+| Picked by | Top 3 in the test | Bottom 3 | All 23 | Rank correlation |
+|---|---|---|---|---|
+| Return beyond SPY | +61.2% (+2.8 vs SPY) | +53.9% (-4.5) | +54.5% (-3.9) | +0.14 |
+| Sharpe ratio | +67.2% (+8.8 vs SPY) | +51.3% (-7.1) | +54.5% (-3.9) | +0.19 |
+
+What it says:
+
+- Copying all 23 lost to SPY by about 4 points over three years. Copying a
+  famous fund is not an edge on its own.
+- Picking the top 3 by past results did beat the bottom 3 and SPY, but only
+  by a little, and the rank correlation (0.14 to 0.19) means past order
+  barely carried over. Ranking on Sharpe (steady returns) worked better than
+  ranking on raw return, which picked Scion (Burry) on its GME year and then
+  lost 29 points to SPY.
+- The test winner, Duquesne (Druckenmiller, +156 points vs SPY), ranked
+  10th of 23 on raw return before 2024. Nobody would have picked it.
+- Elliott was the only filer that was top 3 by both rankings and then beat
+  SPY (+48 points).
+- Icahn lost 41% while SPY gained 58%: mostly Icahn Enterprises itself.
+
+Caveats: three years, 23 filers, one split date. Tickers with no price
+history (one here) are dropped. 13Fs show long US stocks only, 45 days late.
 
 ## 4. Congress ranking, every House member
 
