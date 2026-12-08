@@ -23,6 +23,10 @@ Results so far are in `docs/RESULTS.md`.
   history, state, reports). `trader/` is git-ignored as a backstop: it holds
   personal settings and downloaded data and must never be committed (the repo
   is public).
+- The small working files (watchlist, alerts, config, `state/*.json`, briefs)
+  are kept in the owner's PRIVATE repo `trader-bot-data`, with
+  `trader-morning/morning.py sync pull|push --repo <clone>`. Check it is still
+  private before a push. Never sync into this public repo.
 - SEC needs a contact on every request. In the trader-bot cloud environment it
   is set as `SEC_USER_AGENT`. Elsewhere, set `SEC_USER_AGENT` or put
   `"sec_user_agent"` in `trader/config.json` of the working folder. Never invent one.
