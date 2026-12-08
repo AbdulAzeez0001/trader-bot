@@ -102,3 +102,13 @@ so the summary reads that 10-Q directly.
 Education and tooling, not financial advice. This skill only reads filings.
 Nothing places an order except `/trader-broker`, after `/trader-risk` passes
 and the user types an explicit yes for that order.
+
+## When is the next report?
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/facts.py" NVDA AAPL TSLA --next-earnings
+```
+
+Estimates each company's next earnings date from its past earnings 8-Ks
+(item 2.02): the matching report a year ago plus 364 days, with a one-week
+window either side. An estimate, not an announced date.

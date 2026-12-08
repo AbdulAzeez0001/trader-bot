@@ -27,6 +27,7 @@ written to move a price. Not financial advice. Nothing here places an order.
 python3 "${CLAUDE_SKILL_DIR}/xbuzz.py" ask NVDA                    # last 24 hours
 python3 "${CLAUDE_SKILL_DIR}/xbuzz.py" ask NVDA --days 3 --company NVIDIA
 python3 "${CLAUDE_SKILL_DIR}/xbuzz.py" ask TSLA --handles elonmusk Tesla   # only these accounts
+python3 "${CLAUDE_SKILL_DIR}/xbuzz.py" ask NVDA --focus "the 8-K filed today on a CFO change"  # one event
 python3 "${CLAUDE_SKILL_DIR}/xbuzz.py" scan --portfolio            # holdings; only what changed
 python3 "${CLAUDE_SKILL_DIR}/xbuzz.py" spend                       # cost by day
 ```
