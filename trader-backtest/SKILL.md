@@ -75,8 +75,11 @@ python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --ben
 - **`--lag`**: trading days after the date (default 1: the next day's close,
   because filings often post after the bell).
 - **Costs**: `--cost-bps` on every dollar traded (default 5 bps).
-- **Prices**: Yahoo adjusted closes (splits and dividends), Stooq as
-  `--source stooq` (splits only). The benchmark gets the same treatment, so the
+- **Prices**: `--source auto` (default) takes Alpaca's daily bars when its
+  keys are set (`ALPACA_API_KEY`, `ALPACA_SECRET_KEY`; SIP feed, IEX if the
+  plan refuses SIP), then Yahoo, then Stooq for whatever the one before
+  missed. Alpaca and Yahoo give closes adjusted for splits and dividends;
+  Stooq only for splits. The output says how many came from each. The benchmark gets the same treatment, so the
   comparison is fair.
 - **Missing tickers**: a stock with no history is dropped on that date and its
   weight shared out to the rest, listed under "No price history". A stock whose

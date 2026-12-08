@@ -63,7 +63,7 @@ environment variable.
 | `/trader-risk` | Risk Manager | Checks every proposed order against your limits and blocks anything over them. |
 | `/trader-broker` | Order Executor | Turns an approved order into the exact ticket your brokerage connector receives, and records your yes. It never places anything itself. |
 | `/trader-tax` | Tax Optimizer | Tracks cost-basis lots, gains and losses, tax-loss harvesting candidates and wash sales. |
-| `/trader-alerts` | Price Alerts | Rings when a price target, a stop or the opening bell hits, with the real NYSE calendar. |
+| `/trader-alerts` | Price Alerts | Rings when a price target, a stop or the opening bell hits, with the real NYSE calendar. Prices from Alpaca's official API when its keys are set, else Yahoo, else Stooq (trader-bot addition). |
 | `/trader-rebalance` | Rebalancer | Brings the portfolio back to its target weights when it drifts past your band. |
 | `/trader-backtest` | Backtester | Replays a 13F or Congress copy strategy on past prices with the real disclosure delay and compares it with holding SPY. *(trader-bot addition)* |
 
@@ -187,7 +187,7 @@ trader-screener/   SKILL.md, screen.py, rules.example.json
 trader-risk/       SKILL.md, check.py
 trader-broker/     SKILL.md, ticket.py, claude_desktop_config.example.json
 trader-tax/        SKILL.md, lots.py, portfolio.example.json
-trader-alerts/     SKILL.md, alerts.py, alerts.example.json
+trader-alerts/     SKILL.md, alerts.py, alpaca.py, alerts.example.json
 trader-rebalance/  SKILL.md, rebalance.py
 trader-backtest/   SKILL.md, backtest.py
 .claude/skills/    links to every skill, so they load in this project

@@ -23,9 +23,13 @@ An above / below alert rings ONCE and then stays quiet until you reset it,
 unless the rule has "rearm": true (it re-arms when the price crosses back).
 A pct_move alert rings at most once per day.
 
-Quotes (free, delayed, for alerts only, never for placing orders):
+Quotes (for alerts and sizing only, never for placing orders):
+  auto    the default: alpaca when its keys are set, then yahoo, then stooq for
+          any ticker the one before missed
+  alpaca  Alpaca's official market data API (alpaca.py; free account, keys in
+          ALPACA_API_KEY / ALPACA_SECRET_KEY), IEX feed, many tickers per request
   yahoo   https://query1.finance.yahoo.com/v8/finance/chart/AAPL (unofficial
-          JSON, one request per ticker; the default)
+          JSON, one request per ticker)
   stooq   https://stooq.com/q/l/?s=aapl.us&f=sd2t2ohlcv&h&e=csv (Stooq's free
           CSV; it answered 404 on 2026-10-13, kept for when it is back)
   --offline DIR reads DIR/<source>-<TICKER>.json|csv instead of the network.
@@ -38,6 +42,7 @@ Outside those years the clock says the holiday list is unknown.
 import argparse
 import csv
 import datetime
+import importlib.util
 import io
 import json
 import os
@@ -84,6 +89,13 @@ EARLY = datetime.time(13, 0)
 
 class AlertError(Exception):
     pass
+
+
+_spec = importlib.util.spec_from_file_location(
+    "trader_alpaca", os.path.join(os.path.dirname(os.path.abspath(__file__)), "alpaca.py"))
+alpaca = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(alpaca)
+SOURCES = ["auto", "alpaca", "yahoo", "stooq"]
 
 
 # ---------------------------------------------------------------- time
@@ -244,8 +256,13 @@ def fetch(url, timeout=20):
         raise AlertError("could not reach %s: %s" % (url.split("/")[2], e.reason))
 
 
-def get_quotes(symbols, source="yahoo", offline=None, pause=PAUSE):
-    """{SYM: quote} and [errors]. One request per ticker, with a pause between."""
+def _get_one_source(symbols, source, offline=None, pause=PAUSE):
+    if source == "alpaca":
+        try:
+            client = alpaca.Client(offline=offline)
+        except alpaca.AlpacaError as e:
+            return {}, [str(e)]
+        return alpaca.quotes(symbols, client)
     quotes, errors = {}, []
     for i, sym in enumerate(symbols):
         sym = sym.upper()
@@ -265,6 +282,31 @@ def get_quotes(symbols, source="yahoo", offline=None, pause=PAUSE):
         except AlertError as e:
             errors.append(str(e))
     return quotes, errors
+
+
+def auto_order(offline=None):
+    """Alpaca first when its keys are set (or its offline file exists), then Yahoo, then Stooq."""
+    has = alpaca.keys() or (offline and os.path.exists(os.path.join(offline, "alpaca-snapshots.json")))
+    return (["alpaca"] if has else []) + ["yahoo", "stooq"]
+
+
+def get_quotes(symbols, source="auto", offline=None, pause=PAUSE):
+    """{SYM: quote} and [errors]. With "auto", each ticker a source misses goes to the next."""
+    if source != "auto":
+        return _get_one_source(symbols, source, offline, pause)
+    quotes, why = {}, {}
+    left = [s.upper() for s in symbols]
+    for src in auto_order(offline):
+        if not left:
+            break
+        got, errs = _get_one_source(left, src, offline, pause)
+        quotes.update(got)
+        for s in left:
+            if s not in got:
+                hit = [e for e in errs if s in e] or errs[:1] or ["no quote"]
+                why.setdefault(s, []).append("%s: %s" % (src, hit[0]))
+        left = [s for s in left if s not in got]
+    return quotes, ["%s: %s" % (s, " / ".join(why[s])) for s in left]
 
 
 def write_prices(path, quotes, now_utc, source):
@@ -539,7 +581,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd")
 
     def net(p):
-        p.add_argument("--source", default="yahoo", choices=["yahoo", "stooq"])
+        p.add_argument("--source", default="auto", choices=SOURCES,
+                       help="auto (default): Alpaca if its keys are set, then Yahoo, then Stooq")
         p.add_argument("--offline", metavar="DIR", help="read <source>-<TICKER>.json|csv files, no network")
         p.add_argument("--now", help="pretend it is this time (ISO; no offset = New York time)")
         p.add_argument("--json", action="store_true")

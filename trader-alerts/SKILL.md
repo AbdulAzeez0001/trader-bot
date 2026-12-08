@@ -5,11 +5,13 @@ description: >-
   above / below / stop rules, percent moves from the previous close, and the
   NYSE opening bell, each ringing once so you are not spammed. Knows NYSE
   hours with the 2026 and 2027 holidays and 1:00 p.m. early closes, fetches
-  free delayed quotes (Yahoo chart JSON, Stooq CSV) one ticker at a time, and
+  quotes from Alpaca's official market data API when its keys are set, else
+  free delayed quotes (Yahoo chart JSON, Stooq CSV), and
   writes trader/prices.json for the other skills. Use when the user says
   "alert me when", "tell me if AAPL hits", "set a stop", "price target",
   "watch my stocks", "is the market open", "when does the market open",
-  "get me prices", or to refresh prices before sizing, risk or tax.
+  "get me prices", "set up Alpaca prices", or to refresh prices before
+  sizing, risk or tax.
 argument-hint: "[ticker] [price]"
 ---
 
@@ -53,14 +55,27 @@ python3 "${CLAUDE_SKILL_DIR}/alerts.py" reset aapl-above-350
 
 ## Quotes
 
-- `yahoo` (default): `query1.finance.yahoo.com/v8/finance/chart/<TICKER>`, an
+`--source auto` (the default) tries each source in turn, and a ticker one
+source misses goes to the next:
+
+- `alpaca` (first, when its keys are set; trader-bot addition): Alpaca's
+  official market data API through `alpaca.py`, up to 100 tickers per request.
+  Free with any Alpaca account, paper trading is enough. Quotes use the IEX
+  feed: real time, but IEX's own trades only, so the last price can trail the
+  consolidated tape a little. Keys go in the environment, never in a project
+  file and never in the chat: `ALPACA_API_KEY` and `ALPACA_SECRET_KEY` (the
+  names the Alpaca MCP server uses in `/trader-broker`), or `APCA_API_KEY_ID`
+  and `APCA_API_SECRET_KEY`. Check them with `python3 "${CLAUDE_SKILL_DIR}/alpaca.py" check`.
+- `yahoo`: `query1.finance.yahoo.com/v8/finance/chart/<TICKER>`, an
   unofficial free JSON endpoint, one request per ticker, half a second apart.
 - `stooq`: `stooq.com/q/l/?s=aapl.us&f=sd2t2ohlcv&h&e=csv`, Stooq's free CSV.
   It answered 404 when this was written (2026-10-13); the parser stays for
-  when it is back. Use `--source stooq` to try it.
+  when it is back.
+- `--source alpaca|yahoo|stooq` uses that one alone. Each ticker's source is
+  saved in `trader/prices.json` under `detail`.
 - Free quotes are delayed. They are fine for alerts and for checking sizes,
   not for timing an order. The broker's price is the one that fills.
-- If both are down, read prices from the broker connector (Alpaca
+- If every source is down, read prices from the broker connector (Alpaca
   `get_stock_snapshot`, IBKR `get_price_snapshot`) and write them into
   `trader/prices.json` as `{"as_of": "...", "prices": {"AAPL": 341.27}}`.
 

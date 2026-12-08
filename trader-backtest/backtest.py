@@ -23,7 +23,10 @@ date: impossible in real life, but the gap between the two runs is what the
 disclosure delay costs.
 
 Prices: daily closes, adjusted for splits and dividends when the source gives
-them (Yahoo's adjclose; Stooq's daily CSV is split-adjusted only). They are
+them (Alpaca's adjustment=all and Yahoo's adjclose; Stooq's daily CSV is
+split-adjusted only). The default source "auto" uses Alpaca when its keys are
+set (ALPACA_API_KEY and ALPACA_SECRET_KEY), then Yahoo, then Stooq for any
+ticker the one before did not have. They are
 cached in trader/history/<TICKER>.csv as date,close,adjclose.
 
 Honest limits, printed with every report:
@@ -53,6 +56,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COPYCAT = os.path.join(os.path.dirname(HERE), "trader-copycat", "edgar13f.py")
+ALPACA = os.path.join(os.path.dirname(HERE), "trader-alerts", "alpaca.py")
 UA = "Mozilla/5.0 (compatible; trader-skill/1.0; +https://github.com/Jakeschincariol/trader-skill)"
 PAUSE = 1.0
 HOLD_DAYS = 365
@@ -185,6 +189,62 @@ def read_history(folder, sym, adjusted=True):
             except (TypeError, ValueError):
                 continue
     return out
+
+
+def load_alpaca():
+    if not os.path.exists(ALPACA):
+        raise BacktestError("trader-alerts is not installed next to trader-backtest (%s)" % ALPACA)
+    spec = importlib.util.spec_from_file_location("trader_alpaca", ALPACA)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def source_order(source, offline=None):
+    """auto: Alpaca when its keys are set (or its offline files exist), then Yahoo, then Stooq."""
+    if source != "auto":
+        return [source]
+    has = False
+    try:
+        al = load_alpaca()
+        has = bool(al.keys()) or bool(offline and glob.glob(os.path.join(offline, "alpaca-bars-*.json")))
+    except BacktestError:
+        pass
+    return (["alpaca"] if has else []) + ["yahoo", "stooq"]
+
+
+def fetch_histories(tickers, start, end, source="auto", offline=None, feed="sip", pause=PAUSE):
+    """{SYM: rows} for every ticker some source has, {SYM: [why]} for the rest, and notes."""
+    got, why, notes = {}, {}, []
+    left = [t.upper() for t in tickers]
+    for src in source_order(source, offline):
+        if not left:
+            break
+        if src == "alpaca":
+            al = load_alpaca()
+            try:
+                hist = al.history(left, start, end, al.Client(offline=offline), feed, notes)
+            except al.AlpacaError as exc:
+                hist = {}
+                for t in left:
+                    why.setdefault(t, []).append("alpaca: %s" % exc)
+            for t, rows in hist.items():
+                rows = [r for r in rows if start <= r[0] <= end]
+                if rows:
+                    got[t] = (rows, "alpaca")
+            for t in left:
+                if t not in got and not why.get(t):
+                    why.setdefault(t, []).append("alpaca: no bars")
+        else:
+            for i, t in enumerate(left):
+                if i and pause and not offline:
+                    time.sleep(pause)
+                try:
+                    got[t] = (download_history(t, start, end, src, offline), src)
+                except BacktestError as exc:
+                    why.setdefault(t, []).append("%s: %s" % (src, exc))
+        left = [t for t in left if t not in got]
+    return got, {t: why.get(t, []) for t in left}, notes
 
 
 # ---------------------------------------------------------------- signals
@@ -567,7 +627,9 @@ def _parser():
     p.add_argument("--benchmark", default="SPY")
     p.add_argument("--start", help="YYYY-MM-DD (default: 30 days before the first signal)")
     p.add_argument("--end", help="YYYY-MM-DD (default: today)")
-    p.add_argument("--source", choices=["yahoo", "stooq"], default="yahoo")
+    p.add_argument("--source", choices=["auto", "alpaca", "yahoo", "stooq"], default="auto",
+                   help="auto (default): Alpaca if its keys are set, then Yahoo, then Stooq")
+    p.add_argument("--feed", choices=["sip", "iex"], default="sip", help="Alpaca feed (default sip)")
     p.add_argument("--history", default="trader/history")
     p.add_argument("--refresh", action="store_true", help="download even if a file exists")
     p.add_argument("--offline", metavar="DIR")
@@ -636,24 +698,23 @@ def _run(a):
         if not start:
             raise BacktestError("give --start or --signals")
         end = d(a.end) if a.end else _dt.date.today()
-        ok, bad = 0, []
-        for i, t in enumerate(tickers):
-            path = os.path.join(a.history, "%s.csv" % t)
-            if os.path.exists(path) and not a.refresh:
-                ok += 1
-                continue
-            if i and not a.offline:
-                time.sleep(PAUSE)
-            try:
-                rows = download_history(t, start, end, a.source, a.offline)
-                write_history(a.history, t, rows)
-                ok += 1
-            except BacktestError as exc:
-                bad.append("%s (%s)" % (t, exc))
-        print("%d of %d tickers have history in %s (%s to %s)" % (ok, len(tickers), a.history,
-                                                                  start, end))
-        if bad:
-            print("Missing (they will be dropped from the backtest): " + "; ".join(bad))
+        need = [t for t in tickers if a.refresh or
+                not os.path.exists(os.path.join(a.history, "%s.csv" % t))]
+        got, missing, notes = fetch_histories(need, start, end, a.source, a.offline, a.feed)
+        used = {}
+        for t, (rows, src) in got.items():
+            write_history(a.history, t, rows)
+            used[src] = used.get(src, 0) + 1
+        ok = len(tickers) - len(missing)
+        print("%d of %d tickers have history in %s (%s to %s)%s" % (
+            ok, len(tickers), a.history, start, end,
+            "; downloaded " + ", ".join("%d from %s" % (n, s) for s, n in sorted(used.items()))
+            if used else ""))
+        for n in notes:
+            print("note: " + n)
+        if missing:
+            print("Missing (they will be dropped from the backtest): " + "; ".join(
+                "%s (%s)" % (t, " / ".join(w) or "no data") for t, w in sorted(missing.items())))
         return 0 if ok else 1
     if a.cmd == "run":
         sig = _read_json(a.signals)
