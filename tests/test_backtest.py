@@ -108,6 +108,14 @@ class Engine(Tmp):
         self.assertIn("Read this first", text)
         self.assertIn("dropped", text)
 
+    def test_an_empty_quarter_goes_to_cash(self):
+        s = self.sig([{"actual": "2025-12-31", "public": "2025-12-31", "targets": {"AAA": 100}},
+                      {"actual": "2026-01-14", "public": "2026-01-14", "targets": {}}])
+        r = bt.run(s, self.hist, cost_bps=0)
+        sells = [t for t in r["trade_log"] if t["side"] == "sell"]
+        self.assertEqual([t["ticker"] for t in sells], ["AAA"])
+        self.assertEqual(r["curve"][-1][1], r["curve"][-2][1])  # all cash: flat at the end
+
     def test_no_benchmark_history_is_an_error(self):
         s = self.sig([{"actual": "2025-12-31", "public": "2025-12-31", "targets": {"AAA": 100}}])
         with self.assertRaises(bt.BacktestError):
@@ -182,6 +190,14 @@ class Parsers(Tmp):
         self.assertEqual(rows, [(D(2026, 1, 2), 1.25, 1.25), (D(2026, 1, 5), 1.5, 1.5)])
         with self.assertRaises(bt.BacktestError):
             bt.parse_stooq_hist("No data", "ZZZZ")
+
+    def test_covers_spots_a_short_file(self):
+        rows = [(d, 1.0, 1.0) for d in weekdays(D(2024, 12, 2), D(2026, 1, 30))]
+        bt.write_history(self.hist, "AAPL", rows)
+        self.assertTrue(bt.covers(self.hist, "AAPL", D(2024, 12, 1), D(2026, 1, 30)))
+        self.assertFalse(bt.covers(self.hist, "AAPL", D(2020, 1, 1), D(2026, 1, 30)))
+        self.assertFalse(bt.covers(self.hist, "AAPL", D(2024, 12, 1), D(2026, 6, 30)))
+        self.assertFalse(bt.covers(self.hist, "NONE", D(2024, 12, 1), D(2026, 1, 30)))
 
     def test_history_round_trip_prefers_adjusted(self):
         bt.write_history(self.hist, "abc", [(D(2026, 1, 2), 10.0, 9.0)])

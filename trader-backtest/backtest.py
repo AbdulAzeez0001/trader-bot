@@ -175,6 +175,20 @@ def write_history(folder, sym, rows):
     return path
 
 
+def covers(folder, sym, start, end, slack=7):
+    """Does the saved history reach from start to end (within a week)?
+
+    A file from an earlier, shorter download is fetched again rather than
+    letting a backtest quietly start late. A ticker whose history begins later
+    than start (a newer listing) is refetched once each time, which is cheap."""
+    series = read_history(folder, sym)
+    if not series:
+        return False
+    first, last = min(series), max(series)
+    return first <= start + _dt.timedelta(days=slack) and last >= min(end, _dt.date.today()) - \
+        _dt.timedelta(days=slack)
+
+
 def read_history(folder, sym, adjusted=True):
     """{date: price} from trader/history/<SYM>.csv, or None if there is no file."""
     path = os.path.join(folder, "%s.csv" % sym.upper())
@@ -283,7 +297,13 @@ def signals_13f(cik, quarters=8, top=None, min_pct=0.0, combine=True, user_agent
                 notes.append("%s skipped: %s" % (period, exc))
                 continue
             positions, _total = e.build(meta, rows, index, overrides, combine=combine)
-            weights, skipped = e.copy_weights(positions, top=top, min_pct=min_pct)
+            try:
+                weights, skipped = e.copy_weights(positions, top=top, min_pct=min_pct)
+            except e.EdgarError:
+                # e.g. a quarter of only puts and calls: a long-only copier holds cash
+                weights, skipped = [], positions
+                notes.append("%s: no stock to copy (only options or unmatched tickers); "
+                             "the copy holds cash this quarter." % period)
             snaps.append({"actual": meta["period"], "public": meta["filed"],
                           "accession": meta["accession"],
                           "targets": {w["ticker"].upper(): w["weight"] for w in weights},
@@ -709,8 +729,7 @@ def _run(a):
         if not start:
             raise BacktestError("give --start or --signals")
         end = d(a.end) if a.end else _dt.date.today()
-        need = [t for t in tickers if a.refresh or
-                not os.path.exists(os.path.join(a.history, "%s.csv" % t))]
+        need = [t for t in tickers if a.refresh or not covers(a.history, t, start, end)]
         got, missing, notes = fetch_histories(need, start, end, a.source, a.offline, a.feed)
         used = {}
         for t, (rows, src) in got.items():
