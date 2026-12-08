@@ -1,0 +1,82 @@
+# Results on real data
+
+What the trader-bot additions found when first run on real filings and
+prices. Education and research, not financial advice. Every number here is
+one historical path: it does not predict the next one.
+
+Data as of 2026-12-08. Prices: Yahoo daily closes adjusted for splits and
+dividends. Costs: 5 bps per trade. Copies trade at the close of the trading
+day after each filing became public.
+
+## 1. Copying famous investors' 13Fs (top 10 holdings)
+
+| copy of | period | copy | SPY | per year (copy / SPY) | worst drop (copy / SPY) | Sharpe (copy / SPY) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Druckenmiller (Duquesne) | 2021-02-17 to now | +269.9% | +99.3% | 25.3% / 12.6% | -37.8% / -24.5% | 0.97 / 0.79 |
+| Burry (Scion) | 2020-02-18 to now | +572.0% | +136.5% | 32.3% / 13.5% | -74.6% / -33.7% | 0.72 / 0.73 |
+| Burry, after GameStop | 2021-02-17 to now | +133.1% | +99.3% | | -32.0% / -24.5% | |
+| Berkshire Hathaway | 2021-02-17 to now | +106.7% | +99.3% | 13.3% / 12.6% | -24.5% / -24.5% | 0.77 / 0.79 |
+| Ackman (Pershing Square) | 2020-08-17 to now | +122.6% | +133.3% | 13.5% / 14.4% | -29.3% / -24.5% | 0.76 / 0.88 |
+| Berkshire, short run | 2025-02-18 to now | +18.8% | +20.6% | | -21.3% / -18.8% | |
+
+What to take from it:
+
+- **The delay is the cost of copying.** The same Druckenmiller copy with no
+  disclosure delay (impossible in practice) would have made +351.5%: finding
+  out up to 45 days late cost about 82 points. For Berkshire it cost about 7,
+  for Ackman about 10, and in the short Berkshire run 5.5.
+- **Burry's number is mostly one event.** Scion held GameStop through 2020;
+  the copy bought it near $1.50 (split-adjusted) and rode the January 2021
+  squeeze, up 98% in one day for the whole portfolio, then fell 75% from the
+  top. Measured after it, the copy still beat SPY but with about twice its
+  volatility. Scion stopped filing 13Fs after the quarter ended 2025-09-30;
+  the copy has held its last portfolio since. One quarter (2025-03-31) held
+  only options and the copy held cash.
+- **Druckenmiller** beat SPY in 2023 (+48% vs +27%), 2024 (+82% vs +26%),
+  2025 (+42% vs +18%) and 2026 so far, but lagged it in 2021 (+15% vs +23%)
+  and 2022 (-29% vs -19%), with a deeper worst drop.
+- **Hindsight warning.** These four were chosen because they are famous,
+  which is partly because they did well. `backtest.py forward` exists to test
+  the fair version: rank on one period, test on the next. Its result goes in
+  section 3.
+
+## 2. Congress: Pelosi, 2025 to 2026
+
+From her 8 House PTRs, counting bought calls as bets on the stock (scored on
+the stock's move, held 90 days from the day after filing):
+
+- 17 scored trades in 4 reports, 14 of them through call options.
+- Average -12.9 points vs SPY per trade; 29% of trades beat SPY;
+  t-statistic -1.9 counting reports (one report's trades move together).
+- Best: NVDA calls filed 2026-01-23, the stock beat SPY by 8.3 points.
+  Worst: INTC calls filed 2026-08-21, the stock fell 41.2% while SPY fell 9.4%.
+- Verdict: too little data. Four reports in under two years hint that
+  copying her after the filing would have hurt in this period, nothing more.
+
+Left out by design: 8 option exercises (the decision was the original call
+purchase), 8 partial sales, 3 sales, 3 rows without a ticker, 1 non-stock, 1
+exchange.
+
+The full 2024 to 2026 ranking of every House member goes in section 4.
+
+## 3. Fair test: picking investors by past results
+
+Pending: ranking the 23 bundled 13F filers on 2021 to 2023, then testing the
+top 3 on 2024 onward.
+
+## 4. Congress ranking, every House member
+
+Pending: about 1,460 PTRs from 2024 to 2026 are being collected.
+
+## Bugs real data exposed (all fixed)
+
+| found | fix |
+| --- | --- |
+| Backtest header showed the value after the first day's costs | shows the starting cash |
+| Form 4 rows listed in filing order | listed by trade date |
+| Pelosi trades are mostly call options; stock-only scoring saw 3 of 30 rows | bought calls and puts count, exercises do not |
+| Trades in one report were treated as independent bets | statistics count reports |
+| Scanned paper PTRs saved without a member name | name filled from the index, scans flagged |
+| Price files from a shorter earlier download were reused, so long backtests started late | history refetched when it does not cover the range |
+| A quarter of only options aborted the whole 13F signal build | that quarter holds cash |
+| Collecting PTRs had no pause between downloads | 1 second by default |

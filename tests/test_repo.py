@@ -24,7 +24,7 @@ def frontmatter(path):
 
 def every_text_file():
     for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "trader", ".pytest_cache")]
         for f in files:
             if f.endswith((".md", ".py", ".json", ".csv", ".txt", ".xml")) or f == "LICENSE":
                 yield os.path.join(base, f)
@@ -37,9 +37,11 @@ class Repo(unittest.TestCase):
         self.assertEqual(found, sorted(SKILLS))
 
     def test_root_matches_the_reel(self):
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude", ".claude-plugin", "LICENSE", "README.md", "tests"]
-                                      + SKILLS))
+        # trader/ (the git-ignored working data) and test caches may exist locally
+        local = {"trader", ".pytest_cache", "__pycache__"}
+        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in local)
+        self.assertEqual(root, sorted([".claude", ".claude-plugin", "LICENSE", "README.md", "docs",
+                                       "tests"] + SKILLS))
 
     def test_project_skills_link_every_skill(self):
         linked = sorted(os.listdir(os.path.join(ROOT, ".claude", "skills")))

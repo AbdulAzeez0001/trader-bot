@@ -1,0 +1,4 @@
+# the working data folder: personal settings and downloaded data, never committed
+trader/
+__pycache__/
+.pytest_cache/
