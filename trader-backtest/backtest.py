@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+"""Backtester for trader-backtest. Standard library only.
+
+Replays a copy strategy on past data with the real disclosure delay, and
+compares it with simply holding a benchmark (SPY by default).
+
+    python3 backtest.py signals-13f 1067983 --quarters 8 --top 10   # Berkshire's last 8 13Fs
+    python3 backtest.py signals-pelosi trader/state/ptr-*.json      # PTR reports (ptr.py --json)
+    python3 backtest.py prices --signals trader/backtest/signals.json --start 2024-01-01
+    python3 backtest.py run trader/backtest/signals.json             # the report
+    python3 backtest.py run trader/backtest/signals.json --at actual # with zero delay (hindsight)
+
+Two kinds of signal file:
+  - snapshots: dated target portfolios (from 13F filings). Each has the date
+    the investor actually held it ("actual": the quarter end) and the date
+    the public could first see it ("public": the filing date).
+  - events: dated buys and sells (from Congress PTRs). "actual" is the trade
+    date, "public" the date the report was filed.
+
+"--at public" (the default) trades on the day after the public date: what
+you could really have done. "--at actual" trades on the day after the actual
+date: impossible in real life, but the gap between the two runs is what the
+disclosure delay costs.
+
+Prices: daily closes, adjusted for splits and dividends when the source gives
+them (Yahoo's adjclose; Stooq's daily CSV is split-adjusted only). They are
+cached in trader/history/<TICKER>.csv as date,close,adjclose.
+
+Honest limits, printed with every report:
+  - A ticker with no price history (delisted, renamed, merged) is dropped and
+    its weight shared out to the rest. That flatters the result (survivorship).
+  - Closing prices only: no spreads, no slippage beyond --cost-bps.
+  - Past results do not predict future ones. Not financial advice.
+
+Offline: --offline DIR reads price files from DIR (yahoo-hist-<SYM>.json or
+stooq-hist-<SYM>.csv) and SEC files the way edgar13f.py --offline does. The
+tests use it.
+"""
+
+import argparse
+import csv
+import datetime as _dt
+import glob
+import importlib.util
+import io
+import json
+import math
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+COPYCAT = os.path.join(os.path.dirname(HERE), "trader-copycat", "edgar13f.py")
+UA = "Mozilla/5.0 (compatible; trader-skill/1.0; +https://github.com/Jakeschincariol/trader-skill)"
+PAUSE = 1.0
+HOLD_DAYS = 365
+
+CAVEATS = [
+    "Tickers with no price history (delisted, renamed, merged) are dropped and their weight "
+    "shared out to the rest. That makes the result look better than it was.",
+    "Trades are filled at the daily close with --cost-bps of cost. Real fills differ.",
+    "Past results do not predict future ones. Education and tooling, not financial advice. "
+    "Nothing here places an order.",
+]
+
+
+class BacktestError(Exception):
+    pass
+
+
+def d(text):
+    try:
+        return _dt.date.fromisoformat(str(text)[:10])
+    except ValueError:
+        raise BacktestError("not a date (YYYY-MM-DD): %r" % text)
+
+
+# ---------------------------------------------------------------- price history
+
+def yahoo_hist_url(sym, start, end):
+    p1 = int(_dt.datetime(start.year, start.month, start.day, tzinfo=_dt.timezone.utc).timestamp())
+    p2 = int(_dt.datetime(end.year, end.month, end.day, tzinfo=_dt.timezone.utc).timestamp()) + 86400
+    return ("https://query1.finance.yahoo.com/v8/finance/chart/%s?period1=%d&period2=%d"
+            "&interval=1d&events=div%%2Csplit" % (sym.upper().replace(".", "-"), p1, p2))
+
+
+def stooq_hist_url(sym, start, end):
+    return "https://stooq.com/q/d/l/?s=%s.us&d1=%s&d2=%s&i=d" % (
+        sym.lower().replace(".", "-"), start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))
+
+
+def parse_yahoo_hist(text, sym):
+    """Yahoo chart JSON -> [(date, close, adjclose)], oldest first."""
+    try:
+        data = json.loads(text)
+        res = data["chart"]["result"]
+    except (ValueError, KeyError, TypeError):
+        raise BacktestError("Yahoo returned something unexpected for %s" % sym)
+    if not res:
+        raise BacktestError("Yahoo has no history for %s" % sym)
+    r = res[0]
+    stamps = r.get("timestamp") or []
+    ind = r.get("indicators", {})
+    closes = ((ind.get("quote") or [{}])[0]).get("close") or []
+    adj = ((ind.get("adjclose") or [{}])[0]).get("adjclose") or [None] * len(stamps)
+    gmt = (r.get("meta") or {}).get("gmtoffset", 0) or 0
+    out = {}
+    for t, c, a in zip(stamps, closes, adj):
+        if c is None:
+            continue
+        day = _dt.datetime.fromtimestamp(t + gmt, _dt.timezone.utc).date()
+        out[day] = (float(c), float(a) if a is not None else float(c))
+    if not out:
+        raise BacktestError("Yahoo has no closes for %s" % sym)
+    return [(k, v[0], v[1]) for k, v in sorted(out.items())]
+
+
+def parse_stooq_hist(text, sym):
+    """Stooq daily CSV (Date,Open,High,Low,Close,Volume) -> [(date, close, close)]."""
+    rows = list(csv.DictReader(io.StringIO(text.strip())))
+    out = []
+    for r in rows:
+        r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+        try:
+            c = float(r.get("close", ""))
+            out.append((d(r["date"]), c, c))
+        except (ValueError, KeyError, BacktestError):
+            continue
+    if not out:
+        raise BacktestError("Stooq has no history for %s (check the ticker)" % sym)
+    return sorted(out)
+
+
+def fetch(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise BacktestError("%s answered HTTP %d" % (url.split("?")[0], e.code))
+    except urllib.error.URLError as e:
+        raise BacktestError("could not reach %s: %s" % (url.split("/")[2], e.reason))
+
+
+def download_history(sym, start, end, source="yahoo", offline=None):
+    sym = sym.upper()
+    if offline:
+        name = "yahoo-hist-%s.json" % sym if source == "yahoo" else "stooq-hist-%s.csv" % sym
+        path = os.path.join(offline, name)
+        if not os.path.exists(path):
+            raise BacktestError("no offline history file %s" % path)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    else:
+        text = fetch(yahoo_hist_url(sym, start, end) if source == "yahoo"
+                     else stooq_hist_url(sym, start, end))
+    rows = parse_yahoo_hist(text, sym) if source == "yahoo" else parse_stooq_hist(text, sym)
+    return [r for r in rows if start <= r[0] <= end]
+
+
+def write_history(folder, sym, rows):
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "%s.csv" % sym.upper())
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["date", "close", "adjclose"])
+        for day, c, a in rows:
+            w.writerow([day.isoformat(), "%.6f" % c, "%.6f" % a])
+    return path
+
+
+def read_history(folder, sym, adjusted=True):
+    """{date: price} from trader/history/<SYM>.csv, or None if there is no file."""
+    path = os.path.join(folder, "%s.csv" % sym.upper())
+    if not os.path.exists(path):
+        return None
+    out = {}
+    with open(path, encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            v = r.get("adjclose") if adjusted and r.get("adjclose") else r.get("close")
+            try:
+                out[d(r["date"])] = float(v)
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+# ---------------------------------------------------------------- signals
+
+def load_edgar13f():
+    if not os.path.exists(COPYCAT):
+        raise BacktestError("trader-copycat is not installed next to trader-backtest (%s)" % COPYCAT)
+    spec = importlib.util.spec_from_file_location("trader_edgar13f", COPYCAT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def signals_13f(cik, quarters=8, top=None, min_pct=0.0, combine=True, user_agent=None,
+                config="trader/config.json", offline=None, tickers=None,
+                map_path="trader/tickers.json"):
+    """One snapshot per 13F-HR quarter, oldest first."""
+    e = load_edgar13f()
+    ua = e.user_agent(user_agent, config)
+    if not ua and not offline:
+        raise BacktestError(e.UA_HELP)
+    fetcher = e.Fetcher(ua, offline=offline)
+    try:
+        sub = fetcher.get_json(e.SUBMISSIONS % e.cik10(cik))
+        filings = e.list_filings(sub)
+        periods = sorted({f["period"] for f in filings if f["form"] == "13F-HR"}, reverse=True)
+        if not periods:
+            raise BacktestError("CIK %s has no 13F-HR filings" % cik)
+        index = e.ticker_index(fetcher, tickers)
+        overrides = e.load_overrides([e.CLASSES, map_path])
+        snaps, notes = [], []
+        for period in periods[:quarters]:
+            try:
+                meta, rows, _ = e.load_quarter(fetcher, cik, period=period)
+            except e.EdgarError as exc:
+                notes.append("%s skipped: %s" % (period, exc))
+                continue
+            positions, _total = e.build(meta, rows, index, overrides, combine=combine)
+            weights, skipped = e.copy_weights(positions, top=top, min_pct=min_pct)
+            snaps.append({"actual": meta["period"], "public": meta["filed"],
+                          "accession": meta["accession"],
+                          "targets": {w["ticker"].upper(): w["weight"] for w in weights},
+                          "skipped": len(skipped)})
+            notes.extend("%s: %s" % (period, n) for n in meta.get("notes", []))
+    except e.EdgarError as exc:
+        raise BacktestError(str(exc))
+    snaps.sort(key=lambda s: s["public"])
+    return {"kind": "snapshots", "source": "13f", "filer": sub.get("name"), "cik": e.cik10(cik),
+            "top": top, "signals": snaps, "notes": notes}
+
+
+def signals_pelosi(reports, members=None, stocks_only=True):
+    """Buy and sell events from ptr.py --json reports (one report or a list)."""
+    flat = []
+    for rep in reports:
+        flat.extend(rep if isinstance(rep, list) else [rep])
+    members = [m.lower() for m in (members or [])]
+    events, skipped = [], 0
+    for rep in flat:
+        who = rep.get("name") or rep.get("member") or "?"
+        if members and not any(m in who.lower() for m in members):
+            continue
+        filed = rep.get("filed")
+        for r in rep.get("rows", []):
+            kind = {"P": "buy", "S": "sell"}.get(r.get("type"))  # partial sales: kept
+            if not kind or not r.get("ticker") or not r.get("date") or not filed:
+                skipped += 1
+                continue
+            if stocks_only and (r.get("asset_type") not in (None, "ST") or r.get("option")):
+                skipped += 1
+                continue
+            events.append({"actual": r["date"], "public": filed, "ticker": r["ticker"].upper(),
+                           "side": kind, "member": who, "amount_low": r.get("amount_low"),
+                           "doc_id": rep.get("doc_id")})
+    events.sort(key=lambda ev: (ev["public"], ev["actual"], ev["ticker"]))
+    return {"kind": "events", "source": "pelosi", "signals": events,
+            "notes": ["%d rows skipped (partial sales, exchanges, options, non-stock assets "
+                      "or no ticker)" % skipped]
+            if skipped else []}
+
+
+def signal_tickers(sig):
+    if sig["kind"] == "snapshots":
+        return sorted({t for s in sig["signals"] for t in s["targets"]})
+    return sorted({ev["ticker"] for ev in sig["signals"]})
+
+
+def events_to_snapshots(events, at="public", hold_days=HOLD_DAYS):
+    """Equal weight across every stock bought and not yet sold.
+
+    A stock with no disclosed sale is sold hold_days after it was bought."""
+    evs = sorted(events, key=lambda ev: (ev[at], ev["ticker"]))
+    by_day = {}
+    for ev in evs:
+        by_day.setdefault(d(ev[at]), []).append(ev)
+    pending = sorted(by_day)
+    out, held = [], {}
+    while pending or held:
+        expiry = min((since + _dt.timedelta(days=hold_days + 1) for since in held.values()),
+                     default=None)
+        if pending and (expiry is None or pending[0] <= expiry):
+            today = pending.pop(0)
+        else:
+            today = expiry
+        for t, since in list(held.items()):
+            if (today - since).days > hold_days:
+                del held[t]
+        for ev in by_day.get(today, []):
+            if ev["side"] == "buy":
+                held.setdefault(ev["ticker"], today)
+            else:
+                held.pop(ev["ticker"], None)
+        w = 100.0 / len(held) if held else 0.0
+        out.append({at: today.isoformat(), "targets": {t: w for t in sorted(held)}})
+    return out
+
+
+# ---------------------------------------------------------------- the engine
+
+def trading_index(calendar, day, lag):
+    """Index of the first trading day strictly after `day`, plus lag-1 more days.
+
+    lag 1 = the next trading day after the date (a filing can post after the close)."""
+    lo, hi = 0, len(calendar)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if calendar[mid] <= day:
+            lo = mid + 1
+        else:
+            hi = mid
+    i = lo + max(lag, 1) - 1
+    return i if i < len(calendar) else None
+
+
+def price_on(series, day):
+    """Close on `day`, else the last close before it (None if there is none)."""
+    if series is None:
+        return None
+    if day in series:
+        return series[day]
+    best = None
+    for k in series:
+        if k <= day and (best is None or k > best):
+            best = k
+    return series[best] if best is not None else None
+
+
+def simulate(snapshots, history, calendar, at="public", cash=10000.0, cost_bps=5.0,
+             lag=1, cash_pct=0.0, start=None, end=None):
+    """Run the strategy. Returns (curve [(date, value)], trades, notes)."""
+    notes, trades = [], []
+    plan = {}
+    for s in snapshots:
+        i = trading_index(calendar, d(s[at]), lag)
+        if i is None:
+            notes.append("Signal on %s is after the last price; not traded." % s[at])
+            continue
+        plan[calendar[i]] = s  # a later signal on the same day wins
+    if not plan:
+        raise BacktestError("no signal falls inside the price history")
+    first = min(plan)
+    if start:
+        # begin at start, holding whatever the latest signal before it said
+        sday = calendar[trading_index(calendar, d(start), 0) or 0] if d(start) not in calendar \
+            else d(start)
+        before = [k for k in plan if k <= sday]
+        if before:
+            plan[sday] = plan[max(before)]
+            for k in before:
+                if k != sday:
+                    del plan[k]
+        first = min(plan)
+    last = d(end) if end else calendar[-1]
+    days = [c for c in calendar if first <= c <= last]
+    if not days:
+        raise BacktestError("no trading days between %s and %s" % (first, last))
+    ends = {t: max(h) for t, h in history.items() if h}
+    shares, money, curve = {}, float(cash), []
+    missing_warned = set()
+    for day in days:
+        if day in plan:
+            s = plan[day]
+            targets = {}
+            for t, w in s["targets"].items():
+                if price_on(history.get(t), day) is None or (day > ends[t] and t not in shares):
+                    if (t, s[at]) not in missing_warned:
+                        missing_warned.add((t, s[at]))
+                        notes.append("%s: no price for %s, its weight was shared out." % (day, t))
+                    continue
+                targets[t] = float(w)
+            total_w = sum(targets.values())
+            value = money + sum(n * price_on(history[t], day) for t, n in shares.items())
+            invest = value * (1 - cash_pct / 100.0) / (1 + cost_bps / 10000.0)  # leave room for costs
+            want = {t: invest * w / total_w for t, w in targets.items()} if total_w > 0 else {}
+            # sells first, then buys
+            for t in sorted(set(shares) | set(want), key=lambda t: (t in want, t)):
+                p = price_on(history[t], day)
+                have = shares.get(t, 0.0) * p
+                delta = want.get(t, 0.0) - have
+                if abs(delta) < 0.01:
+                    continue
+                cost = abs(delta) * cost_bps / 10000.0
+                money -= delta + cost
+                shares[t] = shares.get(t, 0.0) + delta / p
+                if shares[t] * p < 0.01:
+                    shares.pop(t)
+                trades.append({"date": day.isoformat(), "ticker": t,
+                               "side": "buy" if delta > 0 else "sell",
+                               "usd": round(abs(delta), 2), "price": round(p, 4),
+                               "cost": round(cost, 2)})
+        value = money + sum(n * price_on(history[t], day) for t, n in shares.items())
+        curve.append((day, value))
+    for t in shares:
+        if ends.get(t) and ends[t] < last:
+            notes.append("%s price history ends on %s; held at that price after." % (t, ends[t]))
+    return curve, trades, notes
+
+
+def hold(series, calendar_days, cash):
+    """Buy and hold one ticker over the same days."""
+    p0 = price_on(series, calendar_days[0])
+    if not p0:
+        raise BacktestError("benchmark has no price on %s" % calendar_days[0])
+    n = cash / p0
+    return [(day, n * price_on(series, day)) for day in calendar_days]
+
+
+def stats(curve):
+    v0, v1 = curve[0][1], curve[-1][1]
+    years = max((curve[-1][0] - curve[0][0]).days / 365.25, 1e-9)
+    rets = [curve[i][1] / curve[i - 1][1] - 1 for i in range(1, len(curve)) if curve[i - 1][1]]
+    mean = sum(rets) / len(rets) if rets else 0.0
+    var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1) if len(rets) > 1 else 0.0
+    vol = math.sqrt(var) * math.sqrt(252)
+    peak, mdd, mdd_day = v0, 0.0, curve[0][0]
+    for day, v in curve:
+        peak = max(peak, v)
+        dd = v / peak - 1 if peak else 0.0
+        if dd < mdd:
+            mdd, mdd_day = dd, day
+    total = v1 / v0 - 1
+    cagr = (v1 / v0) ** (1 / years) - 1 if v0 > 0 and v1 > 0 and years >= 0.25 else None
+    return {"start": curve[0][0].isoformat(), "end": curve[-1][0].isoformat(),
+            "start_value": round(v0, 2), "end_value": round(v1, 2),
+            "total_return_pct": round(100 * total, 2),
+            "cagr_pct": round(100 * cagr, 2) if cagr is not None else None,
+            "volatility_pct": round(100 * vol, 2),
+            "sharpe": round(mean / math.sqrt(var) * math.sqrt(252), 2) if var > 0 else None,
+            "max_drawdown_pct": round(100 * mdd, 2), "max_drawdown_on": mdd_day.isoformat()}
+
+
+def run(sig, history_dir, at="public", cash=10000.0, cost_bps=5.0, lag=1, cash_pct=0.0,
+        benchmark="SPY", start=None, end=None, hold_days=HOLD_DAYS, adjusted=True):
+    bench = read_history(history_dir, benchmark, adjusted)
+    if not bench:
+        raise BacktestError("no price history for the benchmark %s in %s. Run: backtest.py "
+                            "prices --signals FILE" % (benchmark, history_dir))
+    calendar = sorted(bench)
+    tickers = signal_tickers(sig)
+    history = {t: read_history(history_dir, t, adjusted) for t in tickers}
+    no_hist = sorted(t for t, h in history.items() if not h)
+    snaps = (sig["signals"] if sig["kind"] == "snapshots"
+             else events_to_snapshots(sig["signals"], at=at, hold_days=hold_days))
+    curve, trades, notes = simulate(snaps, history, calendar, at=at, cash=cash, cost_bps=cost_bps,
+                                    lag=lag, cash_pct=cash_pct, start=start, end=end)
+    days = [c for c, _ in curve]
+    bcurve = hold(bench, days, cash)
+    s, b = stats(curve), stats(bcurve)
+    out = {"source": sig.get("source"), "filer": sig.get("filer"), "at": at, "lag_days": lag,
+           "cost_bps": cost_bps, "cash_pct": cash_pct, "benchmark": benchmark,
+           "strategy": s, "benchmark_stats": b,
+           "excess_return_pct": round(s["total_return_pct"] - b["total_return_pct"], 2),
+           "beat_benchmark": s["end_value"] > b["end_value"],
+           "trades": len(trades), "costs_usd": round(sum(t["cost"] for t in trades), 2),
+           "turnover_usd": round(sum(t["usd"] for t in trades), 2),
+           "no_history": no_hist, "notes": sig.get("notes", []) + notes, "caveats": CAVEATS,
+           "trade_log": trades,
+           "curve": [(c.isoformat(), round(v, 2)) for c, v in curve],
+           "benchmark_curve": [(c.isoformat(), round(v, 2)) for c, v in bcurve]}
+    return out
+
+
+def compare(sig, history_dir, **kw):
+    """The realistic run and the hindsight run side by side."""
+    kw.pop("at", None)
+    real = run(sig, history_dir, at="public", **kw)
+    ideal = run(sig, history_dir, at="actual", **kw)
+    real["hindsight"] = {"total_return_pct": ideal["strategy"]["total_return_pct"],
+                         "start": ideal["strategy"]["start"],
+                         "delay_cost_pct": round(ideal["strategy"]["total_return_pct"]
+                                                 - real["strategy"]["total_return_pct"], 2)}
+    return real
+
+
+# ---------------------------------------------------------------- output
+
+def _pct(v):
+    return "n/a" if v is None else "%+.2f%%" % v
+
+
+def render(r):
+    s, b = r["strategy"], r["benchmark_stats"]
+    who = r.get("filer") or r.get("source") or "strategy"
+    out = ["Backtest: copy %s, trading %s the %s date, vs holding %s" % (
+        who, "%d trading day(s) after" % r["lag_days"], r["at"], r["benchmark"]),
+        "%s to %s, $%s start, %.0f bps per trade, %.0f%% kept in cash" % (
+            s["start"], s["end"], "{:,.0f}".format(s["start_value"]), r["cost_bps"], r["cash_pct"]),
+        "",
+        "%-22s %14s %14s" % ("", "strategy", r["benchmark"]),
+        "%-22s %14s %14s" % ("end value", "${:,.0f}".format(s["end_value"]),
+                             "${:,.0f}".format(b["end_value"])),
+        "%-22s %14s %14s" % ("total return", _pct(s["total_return_pct"]), _pct(b["total_return_pct"])),
+        "%-22s %14s %14s" % ("per year (CAGR)", _pct(s["cagr_pct"]), _pct(b["cagr_pct"])),
+        "%-22s %14s %14s" % ("volatility (yearly)", "%.2f%%" % s["volatility_pct"],
+                             "%.2f%%" % b["volatility_pct"]),
+        "%-22s %14s %14s" % ("Sharpe (no risk-free)", s["sharpe"] if s["sharpe"] is not None else "n/a",
+                             b["sharpe"] if b["sharpe"] is not None else "n/a"),
+        "%-22s %14s %14s" % ("worst drop", "%.2f%%" % s["max_drawdown_pct"],
+                             "%.2f%%" % b["max_drawdown_pct"]),
+        "",
+        "%s %s by %.2f points. %d trades, $%s traded, $%s in costs." % (
+            "Beat" if r["beat_benchmark"] else "Lagged", r["benchmark"], abs(r["excess_return_pct"]),
+            r["trades"], "{:,.0f}".format(r["turnover_usd"]), "{:,.2f}".format(r["costs_usd"]))]
+    if r.get("hindsight"):
+        h = r["hindsight"]
+        out.append("With no disclosure delay (impossible in practice) it would have returned %s: "
+                   "the delay cost %.2f points." % (_pct(h["total_return_pct"]), h["delay_cost_pct"]))
+    if r["no_history"]:
+        out.append("No price history, dropped: %s." % ", ".join(r["no_history"]))
+    if r["notes"]:
+        out += ["", "Notes:"] + ["  - " + n for n in r["notes"][:20]]
+        if len(r["notes"]) > 20:
+            out.append("  ... %d more (see --json)" % (len(r["notes"]) - 20))
+    out += ["", "Read this first:"] + ["  - " + c for c in r["caveats"]]
+    return "\n".join(out) + "\n"
+
+
+def _write_json(path, doc):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+# ---------------------------------------------------------------- CLI
+
+def _parser():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("signals-13f", help="dated target portfolios from a filer's past 13Fs")
+    p.add_argument("cik")
+    p.add_argument("--quarters", type=int, default=8)
+    p.add_argument("--top", type=int, help="copy only the N biggest positions each quarter")
+    p.add_argument("--min-pct", type=float, default=0.0)
+    p.add_argument("--separate", action="store_true", help="keep share classes apart")
+    p.add_argument("--user-agent")
+    p.add_argument("--config", default="trader/config.json")
+    p.add_argument("--tickers", metavar="FILE", help="company_tickers.json to use")
+    p.add_argument("--map", default="trader/tickers.json")
+    p.add_argument("--offline", metavar="DIR")
+    p.add_argument("--out", default="trader/backtest/signals.json")
+
+    p = sub.add_parser("signals-pelosi", help="buy and sell events from PTR reports")
+    p.add_argument("reports", nargs="+", help="ptr.py --json output files (globs are fine)")
+    p.add_argument("--member", action="append", help="only this member (repeatable)")
+    p.add_argument("--with-options", action="store_true", help="keep option rows (as the stock)")
+    p.add_argument("--out", default="trader/backtest/signals.json")
+
+    p = sub.add_parser("prices", help="download daily price history into trader/history/")
+    p.add_argument("tickers", nargs="*")
+    p.add_argument("--signals", help="every ticker in this signals file")
+    p.add_argument("--benchmark", default="SPY")
+    p.add_argument("--start", help="YYYY-MM-DD (default: 30 days before the first signal)")
+    p.add_argument("--end", help="YYYY-MM-DD (default: today)")
+    p.add_argument("--source", choices=["yahoo", "stooq"], default="yahoo")
+    p.add_argument("--history", default="trader/history")
+    p.add_argument("--refresh", action="store_true", help="download even if a file exists")
+    p.add_argument("--offline", metavar="DIR")
+
+    p = sub.add_parser("run", help="replay the signals and compare with the benchmark")
+    p.add_argument("signals")
+    p.add_argument("--at", choices=["public", "actual", "both"], default="both",
+                   help="trade after the public date, the actual date, or show both (default)")
+    p.add_argument("--cash", type=float, default=10000.0, help="starting money (default 10000)")
+    p.add_argument("--cost-bps", type=float, default=5.0, help="cost per trade in bps (default 5)")
+    p.add_argument("--lag", type=int, default=1, help="trading days after the date (default 1)")
+    p.add_argument("--cash-pct", type=float, default=0.0, help="percent kept in cash")
+    p.add_argument("--hold-days", type=int, default=HOLD_DAYS,
+                   help="events only: sell after this many days if no sale is disclosed")
+    p.add_argument("--benchmark", default="SPY")
+    p.add_argument("--start")
+    p.add_argument("--end")
+    p.add_argument("--unadjusted", action="store_true", help="use raw closes, not adjusted")
+    p.add_argument("--history", default="trader/history")
+    p.add_argument("--out", help="also write the full result (curves, trades) to this file")
+    p.add_argument("--json", action="store_true")
+    return ap
+
+
+def main(argv=None):
+    ap = _parser()
+    a = ap.parse_args(argv)
+    if not a.cmd:
+        ap.print_help()
+        return 2
+    try:
+        return _run(a)
+    except BacktestError as exc:
+        print("backtest: %s" % exc, file=sys.stderr)
+        return 2
+
+
+def _run(a):
+    if a.cmd == "signals-13f":
+        sig = signals_13f(a.cik, a.quarters, a.top, a.min_pct, not a.separate, a.user_agent,
+                          a.config, a.offline, a.tickers, a.map)
+        _write_json(a.out, sig)
+        print("%d quarters of %s written to %s" % (len(sig["signals"]), sig["filer"], a.out))
+        for s in sig["signals"]:
+            print("  quarter %s, public %s: %d stocks" % (s["actual"], s["public"], len(s["targets"])))
+        return 0
+    if a.cmd == "signals-pelosi":
+        paths = sorted({p for pat in a.reports for p in (glob.glob(pat) or [pat])})
+        reports = [_read_json(p) for p in paths]
+        sig = signals_pelosi(reports, a.member, stocks_only=not a.with_options)
+        _write_json(a.out, sig)
+        buys = sum(1 for e in sig["signals"] if e["side"] == "buy")
+        print("%d events (%d buys, %d sells) from %d report file(s) written to %s" % (
+            len(sig["signals"]), buys, len(sig["signals"]) - buys, len(paths), a.out))
+        return 0
+    if a.cmd == "prices":
+        tickers = [t.upper() for t in a.tickers]
+        first = None
+        if a.signals:
+            sig = _read_json(a.signals)
+            tickers += signal_tickers(sig)
+            dates = [s[k] for s in sig["signals"] for k in ("actual", "public") if s.get(k)]
+            first = min(dates) if dates else None
+        tickers = sorted(set(tickers + [a.benchmark.upper()]))
+        start = d(a.start) if a.start else (d(first) - _dt.timedelta(days=30) if first else None)
+        if not start:
+            raise BacktestError("give --start or --signals")
+        end = d(a.end) if a.end else _dt.date.today()
+        ok, bad = 0, []
+        for i, t in enumerate(tickers):
+            path = os.path.join(a.history, "%s.csv" % t)
+            if os.path.exists(path) and not a.refresh:
+                ok += 1
+                continue
+            if i and not a.offline:
+                time.sleep(PAUSE)
+            try:
+                rows = download_history(t, start, end, a.source, a.offline)
+                write_history(a.history, t, rows)
+                ok += 1
+            except BacktestError as exc:
+                bad.append("%s (%s)" % (t, exc))
+        print("%d of %d tickers have history in %s (%s to %s)" % (ok, len(tickers), a.history,
+                                                                  start, end))
+        if bad:
+            print("Missing (they will be dropped from the backtest): " + "; ".join(bad))
+        return 0 if ok else 1
+    if a.cmd == "run":
+        sig = _read_json(a.signals)
+        kw = dict(cash=a.cash, cost_bps=a.cost_bps, lag=a.lag, cash_pct=a.cash_pct,
+                  benchmark=a.benchmark.upper(), start=a.start, end=a.end,
+                  hold_days=a.hold_days, adjusted=not a.unadjusted)
+        r = compare(sig, a.history, **kw) if a.at == "both" else run(sig, a.history, at=a.at, **kw)
+        if a.out:
+            _write_json(a.out, r)
+        if a.json:
+            slim = {k: v for k, v in r.items() if k not in ("curve", "benchmark_curve", "trade_log")}
+            print(json.dumps(slim, indent=2))
+        else:
+            sys.stdout.write(render(r))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

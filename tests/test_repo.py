@@ -7,7 +7,7 @@ from _load import ROOT
 
 SKILLS = ["trader-copycat", "trader-news", "trader-budget", "trader-pelosi", "trader-analyst",
           "trader-screener", "trader-risk", "trader-broker", "trader-tax", "trader-alerts",
-          "trader-rebalance"]
+          "trader-rebalance", "trader-backtest"]
 ABOUT = ("11 Claude skills that copy the investors you trust, watch the news and Congress, size every "
          "trade to your budget, and never place an order without your yes.")
 # skills that can lead to an order carry the safety block
@@ -31,14 +31,21 @@ def every_text_file():
 
 
 class Repo(unittest.TestCase):
-    def test_eleven_skill_folders_at_the_root(self):
+    def test_skill_folders_at_the_root(self):
         found = sorted(d for d in os.listdir(ROOT)
                        if os.path.isfile(os.path.join(ROOT, d, "SKILL.md")))
         self.assertEqual(found, sorted(SKILLS))
 
     def test_root_matches_the_reel(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS))
+        self.assertEqual(root, sorted([".claude", ".claude-plugin", "LICENSE", "README.md", "tests"]
+                                      + SKILLS))
+
+    def test_project_skills_link_every_skill(self):
+        linked = sorted(os.listdir(os.path.join(ROOT, ".claude", "skills")))
+        self.assertEqual(linked, sorted(SKILLS))
+        for s in SKILLS:
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, ".claude", "skills", s, "SKILL.md")), s)
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:

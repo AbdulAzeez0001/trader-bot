@@ -65,6 +65,7 @@ environment variable.
 | `/trader-tax` | Tax Optimizer | Tracks cost-basis lots, gains and losses, tax-loss harvesting candidates and wash sales. |
 | `/trader-alerts` | Price Alerts | Rings when a price target, a stop or the opening bell hits, with the real NYSE calendar. |
 | `/trader-rebalance` | Rebalancer | Brings the portfolio back to its target weights when it drifts past your band. |
+| `/trader-backtest` | Backtester | Replays a 13F or Congress copy strategy on past prices with the real disclosure delay and compares it with holding SPY. *(trader-bot addition)* |
 
 ## How to use it
 
@@ -72,6 +73,7 @@ Everything lands in a `trader/` folder in your project, and each skill reads
 what the last one wrote:
 
 ```
+backtest first                                  (would it have worked?)
 copycat -> budget -> risk -> broker            (copy an investor)
 news / pelosi / alerts                          (watch, on a schedule)
 analyst -> screener -> budget -> risk -> broker (pick your own)
@@ -124,6 +126,9 @@ python3 trader-broker/ticket.py show                                   # the tic
 python3 trader-tax/lots.py harvest --min-loss 100                      # with wash-sale checks
 python3 trader-alerts/alerts.py clock                                  # NYSE open or closed
 python3 trader-rebalance/rebalance.py --band 5                         # the drift table
+python3 trader-backtest/backtest.py signals-13f 1067983 --top 10       # Berkshire, 8 quarters
+python3 trader-backtest/backtest.py prices --signals trader/backtest/signals.json
+python3 trader-backtest/backtest.py run trader/backtest/signals.json   # vs SPY, with the delay
 ```
 
 ```bash
@@ -182,6 +187,8 @@ trader-broker/     SKILL.md, ticket.py, claude_desktop_config.example.json
 trader-tax/        SKILL.md, lots.py, portfolio.example.json
 trader-alerts/     SKILL.md, alerts.py, alerts.example.json
 trader-rebalance/  SKILL.md, rebalance.py
+trader-backtest/   SKILL.md, backtest.py
+.claude/skills/    links to every skill, so they load in this project
 tests/             unittest suite + offline fixtures
 ```
 
