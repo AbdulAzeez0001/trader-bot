@@ -122,6 +122,46 @@ class Engine(Tmp):
             bt.run(s, self.hist, benchmark="QQQ")
 
 
+class Forward(Tmp):
+    def setUp(self):
+        super().setUp()
+        cal = weekdays(D(2024, 1, 1), D(2025, 12, 31))
+        self.series("SPY", {day: 100.0 * 1.0003 ** i for i, day in enumerate(cal)})
+        for k in range(1, 5):  # S1 grows slowest ... S4 fastest, in both periods
+            self.series("S%d" % k, {day: 100.0 * (1.0001 + 0.0002 * k) ** i
+                                    for i, day in enumerate(cal)})
+
+    def sig(self, t):
+        return {"kind": "snapshots", "source": "test", "filer": "copy " + t,
+                "signals": [{"actual": "2024-01-02", "public": "2024-01-02", "targets": {t: 100}}]}
+
+    def test_persistent_winners_are_picked_and_win(self):
+        named = [("copy S%d" % k, self.sig("S%d" % k)) for k in range(1, 5)]
+        f = bt.forward(named, self.hist, "2025-01-01", top=2, cost_bps=0)
+        self.assertEqual([r["name"] for r in f["table"]], ["copy S4", "copy S3", "copy S2", "copy S1"])
+        self.assertEqual(f["picked"]["names"], ["copy S4", "copy S3"])
+        self.assertGreater(f["picked"]["test"]["total_return_pct"],
+                           f["bottom"]["test"]["total_return_pct"])
+        self.assertEqual(f["rank_correlation"], 1.0)
+        self.assertEqual(f["table"][0]["form_start"], "2024-01-03")
+        text = bt.render_forward(f)
+        self.assertIn("never used to choose", text)
+        self.assertIn("Some persistence", text)
+
+    def test_a_strategy_without_data_before_the_split_is_left_out(self):
+        late = {"kind": "snapshots", "filer": "late", "signals": [
+            {"actual": "2025-06-02", "public": "2025-06-02", "targets": {"S4": 100}}]}
+        named = [("copy S%d" % k, self.sig("S%d" % k)) for k in range(1, 4)] + [("late", late)]
+        f = bt.forward(named, self.hist, "2025-01-01", top=1, cost_bps=0)
+        self.assertNotIn("late", [r["name"] for r in f["table"]])
+        self.assertTrue(any(n.startswith("late left out") for n in f["notes"]))
+
+    def test_spearman(self):
+        self.assertEqual(bt.spearman([1, 2, 3], [10, 20, 30]), 1.0)
+        self.assertEqual(bt.spearman([1, 2, 3], [30, 20, 10]), -1.0)
+        self.assertIsNone(bt.spearman([1, 2], [1, 2]))
+
+
 class Stats(unittest.TestCase):
     def test_drawdown_and_return(self):
         days = weekdays(D(2026, 1, 1), D(2026, 1, 8))

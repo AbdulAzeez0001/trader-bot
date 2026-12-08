@@ -568,6 +568,126 @@ def compare(sig, history_dir, **kw):
     return real
 
 
+def _rank(values):
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            ranks[order[k]] = (i + j) / 2.0 + 1
+        i = j + 1
+    return ranks
+
+
+def spearman(a, b):
+    """Rank correlation: +1 the same order, 0 unrelated, -1 reversed."""
+    if len(a) < 3:
+        return None
+    ra, rb = _rank(a), _rank(b)
+    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
+    cov = sum((x - ma) * (y - mb) for x, y in zip(ra, rb))
+    va = math.sqrt(sum((x - ma) ** 2 for x in ra))
+    vb = math.sqrt(sum((y - mb) ** 2 for y in rb))
+    return round(cov / (va * vb), 2) if va and vb else None
+
+
+def blend(curves):
+    """Equal money in each curve at the start, each left to run: one combined curve."""
+    days = sorted(set.intersection(*[set(d for d, _ in c) for c in curves]))
+    if not days:
+        raise BacktestError("the picks share no trading days")
+    normed = []
+    for c in curves:
+        m = dict(c)
+        normed.append({d: m[d] / m[days[0]] for d in days})
+    return [(d, sum(n[d] for n in normed) / len(normed)) for d in days]
+
+
+METRICS = {"excess": lambda r: r["excess_return_pct"],
+           "sharpe": lambda r: r["strategy"]["sharpe"] if r["strategy"]["sharpe"] is not None else -9,
+           "return": lambda r: r["strategy"]["total_return_pct"]}
+
+
+def forward(named, history_dir, split, start=None, end=None, top=3, metric="excess", **kw):
+    """Rank every strategy on [start, split), pick the best `top`, test them on [split, end].
+
+    The test period is never used to choose, so the result is what a person
+    choosing at `split` could really have had."""
+    split_d = d(split)
+    before = (split_d - _dt.timedelta(days=1)).isoformat()
+    rows, notes = [], []
+    for name, sig in named:
+        try:
+            form = run(sig, history_dir, start=start, end=before, **kw)
+            test = run(sig, history_dir, start=split, end=end, **kw)
+        except BacktestError as exc:
+            notes.append("%s left out: %s" % (name, exc))
+            continue
+        if d(test["strategy"]["start"]) > split_d + _dt.timedelta(days=10):
+            notes.append("%s left out: no signal before %s to hold from the split" % (name, split))
+            continue
+        rows.append({"name": name, "form": form, "test": test,
+                     "form_metric": METRICS[metric](form), "test_excess": test["excess_return_pct"]})
+    if len(rows) < 2:
+        raise BacktestError("fewer than two strategies have data on both sides of %s" % split)
+    rows.sort(key=lambda r: -r["form_metric"])
+    k = min(top, len(rows) // 2) or 1
+
+    def group(rs):
+        curve = blend([[(d(x), v) for x, v in r["test"]["curve"]] for r in rs])
+        bench = blend([[(d(x), v) for x, v in rs[0]["test"]["benchmark_curve"]]])
+        s, b = stats(curve), stats(bench)
+        return {"names": [r["name"] for r in rs], "test": s, "benchmark": b,
+                "excess_return_pct": round(s["total_return_pct"] - b["total_return_pct"], 2)}
+    return {"split": split, "metric": metric, "top": k,
+            "table": [{"name": r["name"], "form_metric": round(r["form_metric"], 2),
+                       "form_excess_pct": r["form"]["excess_return_pct"],
+                       "form_start": r["form"]["strategy"]["start"],
+                       "test_excess_pct": r["test_excess"],
+                       "test_return_pct": r["test"]["strategy"]["total_return_pct"],
+                       "test_worst_drop_pct": r["test"]["strategy"]["max_drawdown_pct"]}
+                      for r in rows],
+            "picked": group(rows[:k]), "bottom": group(rows[-k:]), "everyone": group(rows),
+            "rank_correlation": spearman([r["form_metric"] for r in rows],
+                                         [r["test_excess"] for r in rows]),
+            "notes": notes}
+
+
+def render_forward(f):
+    out = ["Ranked on %s before %s, then tested on %s onward (never used to choose)." % (
+        {"excess": "return beyond SPY", "sharpe": "Sharpe", "return": "return"}[f["metric"]],
+        f["split"], f["split"]), "",
+        "%-42s %12s %12s %10s %9s" % ("strategy (best first, by the ranking period)", "rank period",
+                                      "test vs SPY", "test", "test drop")]
+    for i, r in enumerate(f["table"]):
+        mark = "*" if i < f["top"] else " "
+        out.append("%s %-40s %+11.2f %+11.2f%% %+9.1f%% %8.1f%%" % (
+            mark, r["name"][:40], r["form_metric"], r["test_excess_pct"], r["test_return_pct"],
+            r["test_worst_drop_pct"]))
+    out.append("")
+    for label, g in (("Top %d picked" % f["top"], f["picked"]), ("Bottom %d" % f["top"], f["bottom"]),
+                     ("All %d together" % len(f["table"]), f["everyone"])):
+        out.append("%-16s %+8.2f%% vs SPY %+8.2f%% (%s points), worst drop %.1f%%" % (
+            label + ":", g["test"]["total_return_pct"], g["benchmark"]["total_return_pct"],
+            "%+.2f" % g["excess_return_pct"], g["test"]["max_drawdown_pct"]))
+    rc = f["rank_correlation"]
+    out.append("")
+    if rc is None:
+        out.append("Too few strategies to say whether the ranking carried over.")
+    else:
+        out.append("Did the ranking carry over? Rank correlation %+.2f (+1 same order, 0 none, "
+                   "-1 reversed). %s" % (rc, "Some persistence." if rc >= 0.3 else
+                                         "Little or none: past winners were not reliably future "
+                                         "winners." if rc > -0.3 else "Reversed: past winners lagged."))
+    if f["notes"]:
+        out += ["", "Notes:"] + ["  - " + n for n in f["notes"]]
+    out += ["", "Read this first:"] + ["  - " + c for c in CAVEATS]
+    return "\n".join(out) + "\n"
+
+
 # ---------------------------------------------------------------- output
 
 def _pct(v):
@@ -665,6 +785,19 @@ def _parser():
     p.add_argument("--refresh", action="store_true", help="download even if a file exists")
     p.add_argument("--offline", metavar="DIR")
 
+    p = sub.add_parser("forward", help="rank strategies on one period, test the best on the next")
+    p.add_argument("signals", nargs="+", help="signals files (globs are fine)")
+    p.add_argument("--split", required=True, help="YYYY-MM-DD: rank before it, test from it")
+    p.add_argument("--start", help="start of the ranking period (default: each one's first signal)")
+    p.add_argument("--end")
+    p.add_argument("--top", type=int, default=3)
+    p.add_argument("--metric", choices=sorted(METRICS), default="excess")
+    p.add_argument("--cost-bps", type=float, default=5.0)
+    p.add_argument("--lag", type=int, default=1)
+    p.add_argument("--benchmark", default="SPY")
+    p.add_argument("--history", default="trader/history")
+    p.add_argument("--json", action="store_true")
+
     p = sub.add_parser("run", help="replay the signals and compare with the benchmark")
     p.add_argument("signals")
     p.add_argument("--at", choices=["public", "actual", "both"], default="both",
@@ -746,6 +879,19 @@ def _run(a):
             print("Missing (they will be dropped from the backtest): " + "; ".join(
                 "%s (%s)" % (t, " / ".join(w) or "no data") for t, w in sorted(missing.items())))
         return 0 if ok else 1
+    if a.cmd == "forward":
+        paths = sorted({p for pat in a.signals for p in (glob.glob(pat) or [pat])})
+        named = []
+        for p in paths:
+            sig = _read_json(p)
+            named.append((sig.get("filer") or os.path.basename(p), sig))
+        f = forward(named, a.history, a.split, a.start, a.end, a.top, a.metric,
+                    cost_bps=a.cost_bps, lag=a.lag, benchmark=a.benchmark.upper())
+        if a.json:
+            print(json.dumps(f, indent=2))
+        else:
+            sys.stdout.write(render_forward(f))
+        return 0
     if a.cmd == "run":
         sig = _read_json(a.signals)
         kw = dict(cash=a.cash, cost_bps=a.cost_bps, lag=a.lag, cash_pct=a.cash_pct,
