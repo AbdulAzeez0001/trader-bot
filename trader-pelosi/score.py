@@ -272,6 +272,32 @@ def track_record(scores, name):
 
 # ---------------------------------------------------------------- collect
 
+def _finish_report(report, row):
+    """Fill what the PDF text lacks from the index row; flag scanned paper filings."""
+    report["name"] = report.get("name") or row["name"]
+    report["district"] = report.get("district") or row.get("district")
+    report["doc_id"] = row["doc_id"]
+    report["filed"] = report.get("filed") or row["filed"]
+    if not report.get("rows") and str(row["doc_id"]).startswith("8"):
+        report["scanned"] = True  # a paper filing: an image, no text to read
+    return report
+
+
+def _repair(path, row):
+    """Reports saved by an older collect could lack the member's name."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            report = json.load(fh)
+    except (OSError, ValueError):
+        return
+    before = json.dumps(report, sort_keys=True)
+    _finish_report(report, row)
+    if json.dumps(report, sort_keys=True) != before:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2)
+            fh.write("\n")
+
+
 def collect(years, members=None, since=None, out_dir=REPORTS, offline_index=None,
             text_dir=None, pdf_dir="trader/state/ptr-pdfs", limit=None, pause=1.0,
             progress=None):
@@ -289,6 +315,7 @@ def collect(years, members=None, since=None, out_dir=REPORTS, offline_index=None
             path = os.path.join(out_dir, "%s.json" % r["doc_id"])
             if os.path.exists(path):
                 have += 1
+                _repair(path, r)
                 continue
             try:
                 if text_dir:
@@ -309,9 +336,7 @@ def collect(years, members=None, since=None, out_dir=REPORTS, offline_index=None
             except ptr.PtrError as exc:
                 unread.append("%s (%s)" % (r["doc_id"], exc))
                 continue
-            report.setdefault("name", r["name"])
-            report["doc_id"] = r["doc_id"]
-            report["filed"] = report.get("filed") or r["filed"]
+            _finish_report(report, r)
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(report, fh, indent=2)
                 fh.write("\n")
@@ -421,6 +446,16 @@ def _run(a):
                                       a.pdf_dir, a.limit, a.pause,
                                       progress=lambda m: print(m, flush=True))
         print("%d PTR(s) saved to %s, %d already there." % (len(saved), a.out, have))
+        scanned = 0
+        for p in glob.glob(os.path.join(a.out, "*.json")):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    scanned += bool(json.load(fh).get("scanned"))
+            except (OSError, ValueError):
+                pass
+        if scanned:
+            print("%d of them are scanned paper filings with no text: they cannot be scored "
+                  "(Claude can read a few PDFs by eye if one matters)." % scanned)
         if unread:
             print("Not read (%d): %s. Without pdftotext, install poppler or have Claude read "
                   "the PDFs." % (len(unread), ", ".join(unread[:10]) + (" ..." if len(unread) > 10 else "")))

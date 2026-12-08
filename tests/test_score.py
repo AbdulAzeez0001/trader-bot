@@ -228,6 +228,17 @@ class Collect(unittest.TestCase):
                            text_dir=self.text)
         self.assertEqual((again[0], again[1]), ([], 1))
 
+    def test_repair_fills_a_missing_name_and_flags_scans(self):
+        path = os.path.join(self.dir, "8220710.json")
+        with open(path, "w") as fh:
+            json.dump({"name": None, "doc_id": "8220710", "filed": "2025-01-07", "rows": []}, fh)
+        sc._repair(path, {"doc_id": "8220710", "name": "Hon. Some Member", "district": "XX01",
+                          "filed": "2025-01-07"})
+        with open(path) as fh:
+            rep = json.load(fh)
+        self.assertEqual(rep["name"], "Hon. Some Member")
+        self.assertTrue(rep["scanned"])
+
 
 class PtrNew(unittest.TestCase):
     def setUp(self):
