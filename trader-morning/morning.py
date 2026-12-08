@@ -254,7 +254,9 @@ def main(argv=None):
     tickers = load_watchlist(a.file)
     if a.cmd == "watch":
         if a.action == "add":
-            tickers += [t.upper() for t in a.tickers if t.upper() not in tickers]
+            for t in a.tickers:
+                if t.upper() not in tickers:
+                    tickers.append(t.upper())
             save_watchlist(tickers, a.file)
         elif a.action == "remove":
             gone = {t.upper() for t in a.tickers}
