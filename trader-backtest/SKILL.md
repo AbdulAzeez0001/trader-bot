@@ -10,7 +10,8 @@ description: >-
   the impossible zero-delay version so you see what the delay costs. Use when
   the user says "would copying Buffett have worked", "backtest this",
   "did Pelosi's trades beat the market", "is this strategy any good",
-  "test before I buy", "how much does the 13F delay cost", or before the
+  "test before I buy", "do insider buys work", "how much does the 13F
+  delay cost", or before the
   first real copy of any investor.
 argument-hint: "[investor or member] [quarters]"
 ---
@@ -34,6 +35,7 @@ it next year.
 # 1. signals: what you would have bought, and when you could first have known
 python3 "${CLAUDE_SKILL_DIR}/backtest.py" signals-13f 1067983 --quarters 8 --top 10
 python3 "${CLAUDE_SKILL_DIR}/backtest.py" signals-pelosi trader/state/ptr-*.json --member pelosi
+python3 "${CLAUDE_SKILL_DIR}/../trader-copycat/form4.py" signals AAPL MSFT NVDA --cluster   # insider cluster buys
 
 # 2. prices: daily history for every ticker in the signals, plus SPY
 python3 "${CLAUDE_SKILL_DIR}/backtest.py" prices --signals trader/backtest/signals.json
@@ -59,6 +61,10 @@ python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --ben
   `/trader-copycat copy` weights it (`--top`, `--min-pct`, share classes
   combined). On the trading day after each filing date the portfolio is
   rebalanced to the new weights, sells before buys.
+- **Insiders (events)**: `form4.py signals` writes the same event shape:
+  each open-market insider purchase (or, with `--cluster`, each cluster buy)
+  is a buy on the day after its Form 4 was filed. There are no sell events,
+  so every position leaves after `--hold-days`; try 90, 180 and 365.
 - **Congress (events)**: every disclosed stock purchase joins the portfolio,
   equal weight across what is held. A disclosed full sale removes it. A stock
   with no disclosed sale is sold after `--hold-days` (default 365). Options,
@@ -80,7 +86,8 @@ python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --ben
 
 1. Pick the strategy. For an investor: `/trader-copycat` `edgar13f.py find NAME`
    for the CIK, then `signals-13f CIK --quarters 8 --top N` with the same `--top`
-   the user would really copy. For Congress: `/trader-pelosi` `ptr.py fetch`
+   the user would really copy. For insiders: `form4.py signals TICKERS
+  --days 730 [--cluster]`. For Congress: `/trader-pelosi` `ptr.py fetch`
    with `--json` saved to files, then `signals-pelosi`.
 2. `prices --signals trader/backtest/signals.json`. If tickers are missing,
    say which ones; old 13Fs hold companies that no longer trade.

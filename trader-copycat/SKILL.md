@@ -9,7 +9,10 @@ description: >-
   budget skill can size it to your money. Use when the user says "copy
   Buffett", "copy Berkshire", "what does Ackman own", "reverse engineer this
   investor", "show me their 13F", "what did they buy last quarter", "copy the
-  top 5", or names any fund or famous investor.
+  top 5", or names any fund or famous investor. Also reads Form 4 insider
+  trades (open-market buys, planned 10b5-1 sales, cluster buys by several
+  insiders) and watches for new ones: "are insiders buying NVDA", "did the CEO
+  sell", "insider trades", "cluster buys", "watch insider filings".
 argument-hint: "[investor, fund or CIK] [--top N]"
 ---
 
@@ -114,11 +117,38 @@ Share classes are combined by default (`--separate` keeps them apart).
 crumbs. The weights are each position's % of the 13F scaled so the chosen
 ones sum to 100. Show the table, then hand off to `/trader-budget`.
 
-Form 4 (optional): insiders and 10% owners report their trades within two
-business days on Form 4. To see them, open
-`https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=<CIK>&type=4&owner=include`
-(or the filer's submissions list) and read the filings the user asks about.
-They are faster than a 13F but cover one stock at a time.
+## Form 4: insider trades (trader-bot addition)
+
+Officers, directors and 10% owners report each trade in their own company
+within two business days on Form 4: much faster than a 13F, one company at a
+time. `form4.py` reads them straight from EDGAR (same User-Agent rule).
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/form4.py" trades AAPL                 # last 90 days, open market only
+python3 "${CLAUDE_SKILL_DIR}/form4.py" trades AAPL --days 365 --all # also grants, exercises, tax, gifts
+python3 "${CLAUDE_SKILL_DIR}/form4.py" watch --portfolio           # new filings on holdings, once each
+python3 "${CLAUDE_SKILL_DIR}/form4.py" signals AAPL MSFT --cluster # events for /trader-backtest
+```
+
+How to read it, and how to tell the user:
+
+- **Buys (code P) are the signal.** An insider spending their own cash at
+  the market price. Say who (CEO and CFO buys weigh more than a director's),
+  how much, and how much it grew their stake.
+- **Sales (code S) are weak.** Insiders sell for taxes, houses and
+  diversification. A sale marked "planned 10b5-1" was scheduled months before:
+  say so, and do not call it a warning.
+- **Grants, option exercises, tax withholding and gifts** (A, M, F, G and
+  the rest) are pay and paperwork. They are hidden unless `--all`.
+- **CLUSTER BUY**: three or more different insiders buying in the open
+  market within 14 days (`--cluster-min`, `--cluster-days`). It is the
+  pattern studies most often find worth watching. "Public on" is the filing
+  date of the buy that completed the cluster: the first day anyone could act.
+- `watch` keeps `trader/state/form4.json` so each filing is shown once; run
+  it on a schedule next to `/trader-news`. `--dry-run` leaves the state alone.
+- Before acting on any insider signal, run it through `/trader-backtest`
+  (`form4.py signals ... --out trader/backtest/signals.json`, then
+  `backtest.py prices` and `backtest.py run`). Not financial advice.
 
 ## Example: the reel
 

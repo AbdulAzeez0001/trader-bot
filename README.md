@@ -54,7 +54,7 @@ environment variable.
 
 | command | job | what it does |
 | --- | --- | --- |
-| `/trader-copycat` | Reverse Engineer | Reads an investor's 13F-HR on SEC EDGAR and rebuilds their portfolio as weights you can copy, with what they bought, added, trimmed and sold since last quarter. |
+| `/trader-copycat` | Reverse Engineer | Reads an investor's 13F-HR on SEC EDGAR and rebuilds their portfolio as weights you can copy, with what they bought, added, trimmed and sold since last quarter. Plus Form 4 insider buys, sells and cluster buys (trader-bot addition). |
 | `/trader-news` | News Monitor | Watches headlines and SEC filings (8-Ks) for every stock you hold and flags what touches them. |
 | `/trader-budget` | Budget Manager | Sizes every position to your budget, keeps a cash buffer and caps any one stock. |
 | `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures (House PTRs) as soon as they post, turns each PDF into clean rows and alerts you once per new filing. |
@@ -75,7 +75,7 @@ what the last one wrote:
 ```
 backtest first                                  (would it have worked?)
 copycat -> budget -> risk -> broker            (copy an investor)
-news / pelosi / alerts                          (watch, on a schedule)
+news / pelosi / form4 watch / alerts            (watch, on a schedule)
 analyst -> screener -> budget -> risk -> broker (pick your own)
 rebalance / tax -> risk -> broker               (maintain)
 ```
@@ -126,6 +126,8 @@ python3 trader-broker/ticket.py show                                   # the tic
 python3 trader-tax/lots.py harvest --min-loss 100                      # with wash-sale checks
 python3 trader-alerts/alerts.py clock                                  # NYSE open or closed
 python3 trader-rebalance/rebalance.py --band 5                         # the drift table
+python3 trader-copycat/form4.py trades AAPL                             # insider buys and sells
+python3 trader-copycat/form4.py watch --portfolio                      # new Form 4s, once each
 python3 trader-backtest/backtest.py signals-13f 1067983 --top 10       # Berkshire, 8 quarters
 python3 trader-backtest/backtest.py prices --signals trader/backtest/signals.json
 python3 trader-backtest/backtest.py run trader/backtest/signals.json   # vs SPY, with the delay
@@ -176,7 +178,7 @@ is not tax advice.
 ## Files
 
 ```
-trader-copycat/    SKILL.md, edgar13f.py, filers.json, share_classes.json, targets.example.json
+trader-copycat/    SKILL.md, edgar13f.py, form4.py, filers.json, share_classes.json, targets.example.json
 trader-news/       SKILL.md, news.py
 trader-budget/     SKILL.md, size.py, config.example.json, targets.example.json
 trader-pelosi/     SKILL.md, ptr.py
