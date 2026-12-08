@@ -10,6 +10,7 @@ record of what insiders do with their own money.
     python3 form4.py watch --portfolio              # new filings on what you hold, once each
     python3 form4.py watch NVDA AMD --dry-run       # new filings, state file untouched
     python3 form4.py signals AAPL MSFT --days 730 --cluster --out trader/backtest/signals.json
+    python3 form4.py bulk --from 2020q4 --to 2026q3 --cluster --out trader/backtest/insiders.json
 
 What counts:
   - P (open-market or private purchase) is the signal: an insider spending
@@ -27,13 +28,20 @@ SEC's submissions list holds about the last 1,000 filings of a company, so
 for a large company the history reaches back a year or two. The tool reads
 the raw XML of each Form 4 (the same file the SEC page renders).
 
+For a long backtest across every company, `bulk` reads SEC's quarterly
+Insider Transactions Data Sets instead (one zip per quarter, every Form 4
+filed that quarter), keeps the open-market purchases and caches them in
+trader/form4-bulk/.
+
 Every call to SEC carries your User-Agent (see edgar13f.py). Offline:
 --offline DIR reads every URL from files in DIR, as edgar13f.py does.
 """
 
 import argparse
+import csv
 import datetime as _dt
 import importlib.util
+import io
 import json
 import os
 import re
@@ -330,6 +338,140 @@ def to_events(rows, cluster=False, days=CLUSTER_DAYS, min_insiders=CLUSTER_MIN, 
     return events
 
 
+# ---------------------------------------------------------------- bulk data sets
+
+BULK_URL = ("https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/"
+            "%s_form345.zip")
+_MONTHS = {m: i + 1 for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split())}
+_TICKER = re.compile(r"^[A-Z]{1,5}(?:[.-][A-Z]{1,2})?$")
+
+
+def quarters(start, end):
+    """'2020q4', '2021q2' -> ['2020q4', '2021q1', '2021q2']."""
+    def parse(q):
+        m = re.fullmatch(r"(\d{4})q([1-4])", q.strip().lower())
+        if not m:
+            raise EdgarError("a quarter looks like 2024q1, not %r" % q)
+        return int(m.group(1)), int(m.group(2))
+    y, q = parse(start)
+    ey, eq = parse(end)
+    out = []
+    while (y, q) <= (ey, eq):
+        out.append("%dq%d" % (y, q))
+        y, q = (y + 1, 1) if q == 4 else (y, q + 1)
+    return out
+
+
+def bulk_date(text):
+    """'15-NOV-2022' -> '2022-11-15'."""
+    m = re.fullmatch(r"(\d{1,2})-([A-Z]{3})-(\d{4})", (text or "").strip().upper())
+    if not m or m.group(2) not in _MONTHS:
+        return None
+    return "%s-%02d-%02d" % (m.group(3), _MONTHS[m.group(2)], int(m.group(1)))
+
+
+def clean_ticker(raw):
+    """'NYSE: SCS' -> 'SCS'; 'GEF,GEF.B' -> 'GEF'; '[ NONE ]' -> None."""
+    t = (raw or "").upper().strip()
+    t = re.sub(r"^(NYSE|NASDAQ|AMEX|OTC)\s*[:/]\s*", "", t)
+    t = re.split(r"[,;/ ]+|\s+AND\s+", t)[0] if t else ""
+    return t if _TICKER.match(t) else None
+
+
+def bulk_purchases(data):
+    """Open-market purchases (code P) from one quarter's zip, as form4 rows.
+
+    One row per transaction; the first reporting owner speaks for the filing,
+    as in company_trades."""
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(data))
+
+    def table(name):
+        return csv.DictReader(io.TextIOWrapper(z.open(name + ".tsv"), encoding="utf-8", errors="replace"),
+                              delimiter="\t", quoting=csv.QUOTE_NONE)
+    buys = {}
+    for r in table("NONDERIV_TRANS"):
+        if r["TRANS_CODE"] == "P" and r.get("TRANS_ACQUIRED_DISP_CD", "A") in ("A", ""):
+            buys.setdefault(r["ACCESSION_NUMBER"], []).append(r)
+    if not buys:
+        return []
+    subs = {r["ACCESSION_NUMBER"]: r for r in table("SUBMISSION")
+            if r["ACCESSION_NUMBER"] in buys and r["DOCUMENT_TYPE"] in ("4", "4/A")}
+    owners = {}
+    for r in table("REPORTINGOWNER"):
+        if r["ACCESSION_NUMBER"] in subs and r["ACCESSION_NUMBER"] not in owners:
+            owners[r["ACCESSION_NUMBER"]] = r
+    rows = []
+    for acc, sub in subs.items():
+        o = owners.get(acc, {})
+        rel = set((o.get("RPTOWNER_RELATIONSHIP") or "").split(","))
+        ticker = clean_ticker(sub["ISSUERTRADINGSYMBOL"])
+        for t in buys[acc]:
+            try:
+                shares = float(t["TRANS_SHARES"] or 0)
+                price = float(t["TRANS_PRICEPERSHARE"] or 0)
+            except ValueError:
+                shares = price = 0.0
+            rows.append({"date": bulk_date(t["TRANS_DATE"]), "code": "P", "filed": bulk_date(sub["FILING_DATE"]),
+                         "ticker": ticker, "company": sub["ISSUERNAME"], "accession": acc,
+                         "insider": o.get("RPTOWNERNAME") or "?", "role": o.get("RPTOWNER_TITLE") or "",
+                         "officer": "Officer" in rel, "director": "Director" in rel,
+                         "ten_pct": "TenPercentOwner" in rel, "shares": shares, "price": price,
+                         "value": round(shares * price, 2) if shares and price else None})
+    rows.sort(key=lambda r: (r["filed"] or "", r["accession"]))
+    return rows
+
+
+def load_bulk(fetcher, qs, cache="trader/form4-bulk", log=None):
+    """Purchases for these quarters, from the cache or SEC (zips are not kept)."""
+    os.makedirs(cache, exist_ok=True)
+    rows = []
+    for q in qs:
+        path = os.path.join(cache, "%s-purchases.json" % q)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                got = json.load(fh)
+        else:
+            got = bulk_purchases(fetcher.get(BULK_URL % q))
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(got, fh)
+            if log:
+                log("%s: %d open-market purchase rows" % (q, len(got)))
+        rows += got
+    return rows
+
+
+def filter_buys(rows, min_value=0.0, min_price=1.0, insiders="officers-directors"):
+    """Drop what is not an insider spending real money at a real price.
+
+    insiders: 'all', 'officers-directors' (no pure 10% owners: those are mostly
+    funds), or 'officers'."""
+    out = []
+    for r in rows:
+        if not r["ticker"] or not r["date"] or not r["filed"]:
+            continue
+        if (r["price"] or 0) < min_price or (r["value"] or 0) < min_value:
+            continue
+        if insiders == "officers" and not r["officer"]:
+            continue
+        if insiders == "officers-directors" and not (r["officer"] or r["director"]):
+            continue
+        out.append(r)
+    return out
+
+
+def bulk_events(rows, cluster=False, days=CLUSTER_DAYS, min_insiders=CLUSTER_MIN):
+    """to_events per ticker (clusters are found within one company)."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["ticker"], []).append(r)
+    events = []
+    for t in sorted(by):
+        events += to_events(by[t], cluster, days, min_insiders)
+    events.sort(key=lambda ev: (ev["public"], ev["ticker"]))
+    return events
+
+
 # ---------------------------------------------------------------- state (watch)
 
 def load_state(path):
@@ -460,6 +602,18 @@ def _parser():
     p.add_argument("--min-value", type=float, default=0.0, help="skip buys under this many dollars")
     p.add_argument("--out", default="trader/backtest/signals.json")
     _common(p)
+
+    p = sub.add_parser("bulk", help="every company's insider buys from SEC's quarterly data sets")
+    p.add_argument("--from", dest="start", required=True, help="first quarter, e.g. 2020q4")
+    p.add_argument("--to", dest="end", required=True, help="last quarter, e.g. 2026q3")
+    p.add_argument("--cluster", action="store_true", help="only cluster buys")
+    p.add_argument("--insiders", choices=["all", "officers-directors", "officers"],
+                   default="officers-directors", help="default leaves out pure 10%% owners (mostly funds)")
+    p.add_argument("--min-value", type=float, default=0.0, help="skip buys under this many dollars")
+    p.add_argument("--min-price", type=float, default=1.0, help="skip trades under this share price")
+    p.add_argument("--cache", default="trader/form4-bulk")
+    p.add_argument("--out", default="trader/backtest/insiders.json")
+    _common(p)
     return ap
 
 
@@ -492,6 +646,22 @@ def _run(a):
     if not ua and not a.offline:
         raise EdgarError(e13.UA_HELP)
     fetcher = e13.Fetcher(ua, offline=a.offline)
+    if a.cmd == "bulk":
+        rows = load_bulk(fetcher, quarters(a.start, a.end), a.cache,
+                         log=lambda m: print(m, file=sys.stderr, flush=True))
+        kept = filter_buys(rows, a.min_value, a.min_price, a.insiders)
+        events = bulk_events(kept, a.cluster, a.cluster_days, a.cluster_min)
+        doc = {"kind": "events", "source": "form4-bulk" + ("-cluster" if a.cluster else ""),
+               "filer": "insider %s (%s)" % ("cluster buys" if a.cluster else "buys", a.insiders),
+               "signals": events,
+               "notes": ["%d purchase rows, %d kept (%s, price >= $%g, value >= $%g)" % (
+                   len(rows), len(kept), a.insiders, a.min_price, a.min_value)]}
+        os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+        print("%d events in %d tickers from %d purchase rows written to %s" % (
+            len(events), len({e["ticker"] for e in events}), len(kept), a.out))
+        return 0
     today = a.today or _dt.date.today().isoformat()
     since = (_dt.date.fromisoformat(today) - _dt.timedelta(days=a.days)).isoformat()
 

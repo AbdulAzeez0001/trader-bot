@@ -197,5 +197,93 @@ class Cli(unittest.TestCase):
         self.assertGreater(r["hindsight"]["delay_cost_pct"], 0)
 
 
+def bulk_zip(subs, owners, trans):
+    """A quarter zip in SEC's data-set layout (tab-separated, made-up filers)."""
+    import zipfile
+
+    def tsv(head, rows):
+        return "\t".join(head) + "\n" + "".join("\t".join(r) + "\n" for r in rows)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("SUBMISSION.tsv", tsv(["ACCESSION_NUMBER", "FILING_DATE", "DOCUMENT_TYPE", "ISSUERNAME",
+                                          "ISSUERTRADINGSYMBOL"], subs))
+        z.writestr("REPORTINGOWNER.tsv", tsv(["ACCESSION_NUMBER", "RPTOWNERNAME", "RPTOWNER_RELATIONSHIP",
+                                              "RPTOWNER_TITLE"], owners))
+        z.writestr("NONDERIV_TRANS.tsv", tsv(["ACCESSION_NUMBER", "TRANS_DATE", "TRANS_CODE", "TRANS_SHARES",
+                                              "TRANS_PRICEPERSHARE", "TRANS_ACQUIRED_DISP_CD"], trans))
+    return buf.getvalue()
+
+
+QZIP = bulk_zip(
+    subs=[["a1", "05-FEB-2024", "4", "Example Robotics", "NYSE: EXRB"],
+          ["a2", "06-FEB-2024", "4", "Example Robotics", "EXRB"],
+          ["a3", "07-FEB-2024", "4/A", "Example Robotics", "EXRB"],
+          ["a4", "08-FEB-2024", "4", "Big Fund Target", "BFT, BFT.B"],
+          ["a5", "08-FEB-2024", "3", "Example Robotics", "EXRB"],
+          ["a6", "09-FEB-2024", "4", "Penny Co", "PNY"]],
+    owners=[["a1", "Doe Jane", "Director,Officer", "CEO"], ["a1", "Co Filer", "Director", ""],
+            ["a2", "Roe Rick", "Director", ""], ["a3", "Poe Pat", "Officer", "CFO"],
+            ["a4", "Big Fund LP", "TenPercentOwner", ""], ["a5", "New Guy", "Officer", "COO"],
+            ["a6", "Low Lou", "Officer", "CEO"]],
+    trans=[["a1", "01-FEB-2024", "P", "1000", "20.0", "A"], ["a1", "01-FEB-2024", "S", "50", "21.0", "D"],
+           ["a2", "02-FEB-2024", "P", "500", "20.5", "A"], ["a3", "05-FEB-2024", "P", "200", "21.0", "A"],
+           ["a4", "06-FEB-2024", "P", "100000", "10.0", "A"], ["a5", "07-FEB-2024", "P", "10", "20.0", "A"],
+           ["a6", "08-FEB-2024", "P", "100000", "0.5", "A"]])
+
+
+class Bulk(unittest.TestCase):
+    def test_quarters_and_dates_and_tickers(self):
+        self.assertEqual(f4.quarters("2020q4", "2021q2"), ["2020q4", "2021q1", "2021q2"])
+        with self.assertRaises(f4.EdgarError):
+            f4.quarters("2020-4", "2021q1")
+        self.assertEqual(f4.bulk_date("5-FEB-2024"), "2024-02-05")
+        self.assertIsNone(f4.bulk_date(""))
+        for raw, want in [("NYSE: SCS", "SCS"), ("GEF,GEF.B", "GEF"), ("WSO; WSOB", "WSO"), ("Z AND ZG", "Z"),
+                          ("BRK.B", "BRK.B"), ("[ NONE ]", None), ("1314152", None), ("", None)]:
+            self.assertEqual(f4.clean_ticker(raw), want, raw)
+
+    def test_purchases_only_from_form_4(self):
+        rows = f4.bulk_purchases(QZIP)
+        self.assertEqual([r["accession"] for r in rows], ["a1", "a2", "a3", "a4", "a6"])  # no sale, no Form 3
+        a1 = rows[0]
+        self.assertEqual((a1["insider"], a1["ticker"], a1["value"], a1["officer"], a1["director"]),
+                         ("Doe Jane", "EXRB", 20000.0, True, True))  # the first owner speaks for the filing
+        self.assertEqual(rows[3]["ticker"], "BFT")
+        self.assertTrue(rows[3]["ten_pct"])
+
+    def test_filters(self):
+        rows = f4.bulk_purchases(QZIP)
+        names = lambda kept: [r["insider"] for r in kept]
+        self.assertEqual(names(f4.filter_buys(rows)), ["Doe Jane", "Roe Rick", "Poe Pat"])  # no fund, no penny
+        self.assertEqual(names(f4.filter_buys(rows, insiders="all")), ["Doe Jane", "Roe Rick", "Poe Pat",
+                                                                       "Big Fund LP"])
+        self.assertEqual(names(f4.filter_buys(rows, insiders="officers")), ["Doe Jane", "Poe Pat"])
+        self.assertEqual(names(f4.filter_buys(rows, min_value=5000)), ["Doe Jane", "Roe Rick"])
+
+    def test_cluster_from_three_insiders(self):
+        kept = f4.filter_buys(f4.bulk_purchases(QZIP))
+        ev = f4.bulk_events(kept, cluster=True)
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0]["ticker"], ev[0]["insiders"], ev[0]["public"]), ("EXRB", 3, "2024-02-07"))
+        self.assertEqual(len(f4.bulk_events(kept)), 3)  # one event per (ticker, filing day)
+
+    def test_cli_caches_each_quarter(self):
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, "2024q1_form345.zip"), "wb") as fh:
+                fh.write(QZIP)
+            cache, out = os.path.join(d, "cache"), os.path.join(d, "ins.json")
+            args = ["bulk", "--from", "2024q1", "--to", "2024q1", "--offline", d, "--cache", cache,
+                    "--out", out, "--cluster", "--user-agent", "test test@example.com"]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(f4.main(args), 0)
+                os.remove(os.path.join(d, "2024q1_form345.zip"))  # second run: from the cache only
+                self.assertEqual(f4.main(args), 0)
+            doc = json.load(open(out))
+            self.assertEqual((doc["kind"], len(doc["signals"])), ("events", 1))
+        finally:
+            shutil.rmtree(d)
+
+
 if __name__ == "__main__":
     unittest.main()
