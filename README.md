@@ -3,7 +3,8 @@
 11 Claude skills that copy the investors you trust, watch the news and Congress, size every trade to your budget, and never place an order without your yes.
 
 Free, MIT, no signup, no API key. The tools are plain Python that read public
-data: SEC EDGAR, the House Clerk, news feeds.
+data: SEC EDGAR, the House Clerk, the Senate's eFD site, news feeds. (Reading
+X through Grok is optional and paid.)
 
 One reverse-engineers the investor you want to copy, straight from their 13F
 filing. Another monitors breaking news on every stock you hold. One manages your
@@ -107,6 +108,62 @@ An example: copying Berkshire Hathaway with $5,000.
    **`/trader-alerts`** rings on your price levels.
 6. Every quarter: **`/trader-copycat`** diffs the new 13F against the last one,
    and **`/trader-rebalance`** proposes the trades to match it again.
+
+## The daily routine
+
+A watchlist, a brief every weekday morning, a page every Friday. Run
+everything from a working folder OUTSIDE this repo: the scripts read and
+write `trader/` there, and that folder holds personal settings.
+
+1. **Set up once.**
+
+   ```bash
+   mkdir -p trader-work/trader && cd trader-work
+   # SEC asks for a contact on every request: a name and an email
+   echo '{"sec_user_agent": "your-name you@example.com", "paper": true}' > trader/config.json
+   python3 ../trader-bot/trader-morning/morning.py watch add NVDA AAPL TSLA
+   python3 ../trader-bot/trader-alerts/alerts.py add --symbol NVDA --below 117
+   python3 ../trader-bot/trader-alerts/alerts.py add --symbol NVDA --pct 5 --rearm
+   ```
+
+   Optional: an xAI key for the X section (`XAI_API_KEY`, capped at $1 a
+   day), and Senate trades, which need you to accept the Senate site's terms
+   yourself (`python3 ../trader-bot/trader-pelosi/senate.py accept`; personal
+   research only, never commercial use).
+
+2. **Every weekday morning:** `morning.py brief`. One page with only what is
+   new since the last brief: market clock, prices, alerts that rang,
+   estimated earnings dates, 8-Ks and headlines, insider trades, House and
+   Senate trades in your stocks with each member's track record, and X.
+   Stocks with something unusual (a cluster of insider buys, an earnings
+   report, a new filing) get a focused X search. Saved to
+   `trader/briefs/<date>.md`.
+
+3. **Every Friday:** `morning.py week`. The week's move per stock against
+   SPY, every alert, filing, insider and Congress trade and X catalyst once,
+   and the earnings ahead.
+
+4. **Keep it between machines.** In a cloud session the working folder can
+   be reset. Keep the small files (watchlist, alerts, what you have seen,
+   the briefs) in a **private** repo of your own and sync around each run:
+
+   ```bash
+   python3 ../trader-bot/trader-morning/morning.py sync pull --repo ../my-private-data
+   python3 ../trader-bot/trader-morning/morning.py brief
+   python3 ../trader-bot/trader-morning/morning.py sync push --repo ../my-private-data
+   ```
+
+   Never point `sync` at a public repo: `config.json` holds your contact
+   email.
+
+5. **Schedule it.** In Claude Code on the web, ask for "the morning brief
+   every weekday at 7:45am Eastern" and "the weekly page Fridays after the
+   close". Each run replies with the page and the few items worth a look.
+
+6. **Check the ideas before trusting them.** `docs/RESULTS.md` holds what the
+   backtests found on real data: copying famous 13F filers, picking them by
+   past results, Congress members, insider buys. Most of it is humbling, and
+   that is the point.
 
 ## The tools
 
