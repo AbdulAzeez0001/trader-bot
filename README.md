@@ -65,6 +65,7 @@ environment variable.
 | `/trader-tax` | Tax Optimizer | Tracks cost-basis lots, gains and losses, tax-loss harvesting candidates and wash sales. |
 | `/trader-alerts` | Price Alerts | Rings when a price target, a stop or the opening bell hits, with the real NYSE calendar. Prices from Alpaca's official API when its keys are set, else Yahoo, else Stooq (trader-bot addition). |
 | `/trader-rebalance` | Rebalancer | Brings the portfolio back to its target weights when it drifts past your band. |
+| `/trader-x` | X Watcher | Asks Grok to search X for what people say about a stock, checks every claim against the posts it cites, and flags changes across your holdings within a daily budget. *(trader-bot addition)* |
 | `/trader-backtest` | Backtester | Replays a 13F or Congress copy strategy on past prices with the real disclosure delay and compares it with holding SPY. *(trader-bot addition)* |
 
 ## How to use it
@@ -75,7 +76,7 @@ what the last one wrote:
 ```
 backtest first                                  (would it have worked?)
 copycat -> budget -> risk -> broker            (copy an investor)
-news / pelosi / form4 watch / alerts            (watch, on a schedule)
+news / pelosi / form4 watch / x / alerts        (watch, on a schedule)
 analyst -> screener -> budget -> risk -> broker (pick your own)
 rebalance / tax -> risk -> broker               (maintain)
 ```
@@ -190,6 +191,7 @@ trader-tax/        SKILL.md, lots.py, portfolio.example.json
 trader-alerts/     SKILL.md, alerts.py, alpaca.py, alerts.example.json
 trader-rebalance/  SKILL.md, rebalance.py
 trader-backtest/   SKILL.md, backtest.py
+trader-x/          SKILL.md, xbuzz.py
 .claude/skills/    links to every skill, so they load in this project
 tests/             unittest suite + offline fixtures
 ```
