@@ -27,6 +27,10 @@ Results so far are in `docs/RESULTS.md`.
   are kept in the owner's PRIVATE repo `trader-bot-data`, with
   `trader-morning/morning.py sync pull|push --repo <clone>`. Check it is still
   private before a push. Never sync into this public repo.
+- Senate trades (`trader-pelosi/senate.py`) need the owner's own acceptance
+  of the Senate site's terms, recorded with `senate.py accept` (done for
+  this owner on 2026-12-08, for personal research). Never accept them for
+  anyone; never use Senate data commercially.
 - SEC needs a contact on every request. In the trader-bot cloud environment it
   is set as `SEC_USER_AGENT`. Elsewhere, set `SEC_USER_AGENT` or put
   `"sec_user_agent"` in `trader/config.json` of the working folder. Never invent one.

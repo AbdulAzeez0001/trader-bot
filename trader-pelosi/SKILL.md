@@ -7,7 +7,8 @@ description: >-
   filing, and turns each PDF into clean rows (who, owner, stock, ticker,
   buy or sell, options strike and expiry, trade date, amount range, how many
   days it took to disclose). Flags trades in stocks you hold. Senate reports
-  are covered by a documented manual route. Use when the user says "what is
+  are read too (senate.py), once the user has accepted the Senate site's
+  terms themselves. Use when the user says "what is
   Pelosi buying", "track Nancy Pelosi", "Congress trades", "politician stock
   trades", "did any congressman buy X", "alert me when Pelosi files", or
   "run the Pelosi skill". Also scores each member's track record (how their
@@ -157,22 +158,41 @@ If the user wants to act on it, it goes the long way: shares only (the config
 has `allow_options: false`), sized by `/trader-budget`, checked by
 `/trader-risk`, placed by `/trader-broker` only after their yes.
 
-## The Senate: the manual route
+## The Senate
 
 Senate reports live at `https://efdsearch.senate.gov`. Before searching, the
-site asks you to tick a box agreeing to the legal limits on how the reports
-may be used. That is an agreement for the person to accept, so this skill
-does not click it or automate it. The route:
+site asks you to agree to the legal limits on how the reports may be used
+(Ethics in Government Act): not for any unlawful purpose, not for a
+commercial purpose other than news and media, not to determine anyone's
+credit rating, not to solicit money for political, charitable or other
+purposes. Personal research fits; selling the data or a product built on it
+does not.
 
-1. The user opens `https://efdsearch.senate.gov/search/` in their browser and
-   accepts the agreement themselves.
-2. They pick the report type "Periodic Transactions", type the senator's last
-   name, set the date range and search.
-3. They open the report: electronic filings show a table of transactions,
-   paper filings are scanned images.
-4. They paste the table (or a screenshot, or the saved page) into the chat,
-   and you write it up in the same shape as the House rows, with the report
-   link, and the same 45-day caveat.
+That agreement is the person's to accept, never Claude's. Explain the terms
+and let them decide. Only once they say they accept, they (or Claude at
+their request) run:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/senate.py" accept     # records the date in trader/config.json
+```
+
+From then on `senate.py` ticks the site's agreement box for them, as the
+website's own checkbox does, each time it reads:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/senate.py" new --tickers NVDA AAPL      # reports since the last check
+python3 "${CLAUDE_SKILL_DIR}/senate.py" collect --since 2024-01-01   # every PTR, for score.py
+python3 "${CLAUDE_SKILL_DIR}/senate.py" fetch <report id> --json
+```
+
+Each report is written in the House shape (`doc_id` "senate-<id>", rows
+with type P/S, owner, ticker, amount range, options with strike and expiry),
+so `score.py` scores senators beside House members and the morning brief
+shows both chambers. Bonds, private funds and other non-stock assets are
+kept but not scored. Paper filings are scanned images: listed, not read.
+Without a recorded acceptance, `senate.py` fetches nothing and prints the
+terms. The manual route still works: the user searches the site in their
+browser and pastes a report into the chat.
 
 ## What it never does
 
@@ -181,7 +201,8 @@ does not click it or automate it. The route:
 - Never presents a range as an exact dollar figure or a tracker's date as the
   trade date.
 - Never places an order, and never copies options trades.
-- Never automates the Senate agreement or any login.
+- Never accepts the Senate agreement for anyone: senate.py ticks it only
+  after the person has recorded their own acceptance. No logins.
 
 ## Safety
 

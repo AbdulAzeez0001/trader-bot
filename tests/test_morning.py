@@ -114,6 +114,23 @@ class Brief(unittest.TestCase):
         self.assertIn("--read", ptr_args)
         self.assertEqual(ptr_args[ptr_args.index("--tickers") + 1:][:2], ["NVDA", "AAPL"])
 
+    def test_senate_joins_the_house(self):
+        senate = {"new": [{"name": "Sen. Jane Example"}], "reports": [
+            {"filing": {"name": "Sen. Jane Example"}, "report": {"name": "Sen. Jane Example", "filed": "2026-12-04",
+                                                               "rows": [{"ticker": "AAPL", "type": "S (partial)",
+                                                                         "type_name": "partial sale",
+                                                                         "amount": "$50,001 - $100,000",
+                                                                         "date": "2026-11-30"}]}}]}
+        text, calls = self.brief(dict(ALL, senate=(0, senate, "")))
+        self.assertIn("NVDA: Hon. A, purchase call options", text)
+        self.assertIn("AAPL: Sen. Jane Example, partial sale, $50,001 - $100,000, traded 2026-11-30", text)
+        self.assertIn("--tickers", dict(calls)["senate"])
+
+    def test_senate_not_accepted_is_one_line(self):
+        text, _ = self.brief(dict(ALL, senate=(2, None, "senate: ... If you accept, run: python3 senate.py accept")))
+        self.assertIn("NVDA: Hon. A", text)
+        self.assertIn("Senate: could not check (senate: ... If you accept, run: python3 senate.py accept).", text)
+
     def test_headlines_are_capped(self):
         many = {"items": [{"ticker": "NVDA", "kind": "headline", "title": "h%d" % i} for i in range(7)]}
         text, _ = self.brief(dict(ALL, news=(0, many, "")))

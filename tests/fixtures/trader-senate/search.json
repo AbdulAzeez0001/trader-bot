@@ -1,0 +1,26 @@
+{
+  "recordsTotal": 3,
+  "data": [
+    [
+      "Jane Q",
+      "Example",
+      "Example, Jane (Senator)",
+      "<a href=\"/search/view/ptr/aaaa1111-0000-4000-8000-000000000001/\" target=\"_blank\">Periodic Transaction Report for 11/20/2026</a>",
+      "11/20/2026"
+    ],
+    [
+      "Rob",
+      "Sample",
+      "Sample, Rob (Senator)",
+      "<a href=\"/search/view/paper/bbbb2222-0000-4000-8000-000000000002/\" target=\"_blank\">Periodic Transaction Report for 11/18/2026</a>",
+      "11/18/2026"
+    ],
+    [
+      "Rob",
+      "Sample",
+      "Sample, Rob (Senator)",
+      "<a href=\"/search/view/ptr/cccc3333-0000-4000-8000-000000000003/\" target=\"_blank\">Periodic Transaction Report Amendment for 06/01/2026</a>",
+      "06/01/2026"
+    ]
+  ]
+}

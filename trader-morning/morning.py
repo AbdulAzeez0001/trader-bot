@@ -37,6 +37,7 @@ TOOLS = {
     "score": os.path.join(ROOT, "trader-pelosi", "score.py"),
     "x": os.path.join(ROOT, "trader-x", "xbuzz.py"),
     "analyst": os.path.join(ROOT, "trader-analyst", "facts.py"),
+    "senate": os.path.join(ROOT, "trader-pelosi", "senate.py"),
     "backtest": os.path.join(ROOT, "trader-backtest", "backtest.py"),
 }
 WATCHLIST = "trader/watchlist.json"
@@ -181,10 +182,20 @@ def section_insiders(tickers, dry_run, flags=None):
 
 
 def section_congress(tickers, dry_run, flags=None):
-    args = ["new", "--json", "--read", "--tickers"] + tickers + (["--dry-run"] if dry_run else [])
-    _, data, err = run_tool("ptr", args, timeout=900)
-    if data is None:
-        return ["Congress: could not check (%s)." % _err(err, "no answer")]
+    """House (ptr.py) and Senate (senate.py) reports, new since the last brief."""
+    dry = ["--dry-run"] if dry_run else []
+    data, notes = {"new": [], "reports": []}, []
+    for tool, args, timeout in (("ptr", ["new", "--json", "--read", "--tickers"] + tickers + dry, 900),
+                                ("senate", ["new", "--json", "--tickers"] + tickers + dry, 600)):
+        _, got, err = run_tool(tool, args, timeout=timeout)
+        if got is None:
+            notes.append("%s: could not check (%s)." % ("House" if tool == "ptr" else "Senate",
+                                                        _err(err, "no answer")))
+            continue
+        data["new"] += got.get("new") or []
+        data["reports"] += got.get("reports") or []
+    if len(notes) == 2:
+        return ["Congress: " + " ".join(notes)]
     scores = None
     try:
         import importlib.util
@@ -213,10 +224,10 @@ def section_congress(tickers, dry_run, flags=None):
         line = sc.track_record(scores, who) if sc is not None else None
         if line:
             out.append("    " + line)
-    unread = [r for r in data.get("reports") or [] if r.get("report") is None]
+    unread = [r for r in data.get("reports") or [] if not r.get("report") or r["report"].get("scanned")]
     tail = "%d new filing(s) from Congress%s; none touch your stocks." % (
         len(new), " (%d scanned or unreadable)" % len(unread) if unread else "")
-    return out or ["Congress: " + tail]
+    return (out or ["Congress: " + tail]) + notes
 
 
 def section_earnings(tickers, today, flags=None):

@@ -57,7 +57,7 @@ environment variable.
 | `/trader-copycat` | Reverse Engineer | Reads an investor's 13F-HR on SEC EDGAR and rebuilds their portfolio as weights you can copy, with what they bought, added, trimmed and sold since last quarter. Plus Form 4 insider buys, sells and cluster buys (trader-bot addition). |
 | `/trader-news` | News Monitor | Watches headlines and SEC filings (8-Ks) for every stock you hold and flags what touches them. |
 | `/trader-budget` | Budget Manager | Sizes every position to your budget, keeps a cash buffer and caps any one stock. |
-| `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures (House PTRs) as soon as they post, turns each PDF into clean rows and alerts you once per new filing. Scores every member's track record vs SPY after the filing, and can alert only on proven ones (trader-bot addition). |
+| `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures (House PTRs, and Senate PTRs once you accept the Senate site's terms) as soon as they post, turns each PDF into clean rows and alerts you once per new filing. Scores every member's track record vs SPY after the filing, and can alert only on proven ones (trader-bot addition). |
 | `/trader-analyst` | Earnings Analyst | Pulls each company's reported numbers from SEC XBRL (revenue, net income, diluted EPS, margins, growth) and its latest earnings release. |
 | `/trader-screener` | Stock Screener | Screens companies against your own rules and ranks what passes. |
 | `/trader-risk` | Risk Manager | Checks every proposed order against your limits and blocks anything over them. |
@@ -129,6 +129,8 @@ python3 trader-tax/lots.py harvest --min-loss 100                      # with wa
 python3 trader-alerts/alerts.py clock                                  # NYSE open or closed
 python3 trader-rebalance/rebalance.py --band 5                         # the drift table
 python3 trader-pelosi/score.py score                                    # Congress track records
+python3 trader-pelosi/senate.py accept                                  # only if YOU accept the Senate site's terms
+python3 trader-pelosi/senate.py new --tickers NVDA                      # new Senate trade reports
 python3 trader-copycat/form4.py trades AAPL                             # insider buys and sells
 python3 trader-copycat/form4.py watch --portfolio                      # new Form 4s, once each
 python3 trader-backtest/backtest.py signals-13f 1067983 --top 10       # Berkshire, 8 quarters
