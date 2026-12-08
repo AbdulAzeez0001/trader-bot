@@ -66,6 +66,22 @@ the brief goes on.
   which is the earliest you could have copied them.
 - Prices are delayed. Your broker's price is the one that fills.
 
+## Keeping it between sessions
+
+A cloud container can be reset. To keep the watchlist, alerts, what you
+have seen and the briefs, keep them in a **private** git repo (they include
+your contact email) cloned next to the working folder:
+
+```bash
+python3 trader-morning/morning.py sync pull --repo ../trader-bot-data   # before the brief
+python3 trader-morning/morning.py sync push --repo ../trader-bot-data   # after it
+```
+
+Only small files that cannot be rebuilt are copied: `watchlist.json`,
+`alerts.json`, `config.json`, `portfolio.json`, `metrics.json`,
+`state/*.json` and `briefs/`. Downloaded PDFs and price history stay out.
+Never point this at the public trader-bot repo.
+
 ## Every morning
 
 In a Claude Code cloud session, ask: "run the morning brief every weekday

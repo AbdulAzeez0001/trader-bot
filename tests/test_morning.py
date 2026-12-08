@@ -178,5 +178,42 @@ class Saving(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class Sync(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old = os.getcwd()
+        os.chdir(self.dir)
+        os.makedirs("repo/.git")
+        os.makedirs("trader/state/ptr-pdfs")
+        os.makedirs("trader/briefs")
+        os.makedirs("trader/history")
+        for f in ["trader/watchlist.json", "trader/alerts.json", "trader/state/news.json",
+                  "trader/state/ptr-pdfs/1.pdf", "trader/briefs/2026-12-08.md", "trader/history/NVDA.csv",
+                  "trader/collect.log"]:
+            with open(f, "w") as fh:
+                fh.write(f)
+
+    def tearDown(self):
+        os.chdir(self.old)
+        shutil.rmtree(self.dir)
+
+    def test_push_keeps_only_what_cannot_be_rebuilt(self):
+        mo.sync("push", "repo", git=False)
+        kept = sorted(os.path.relpath(os.path.join(r, f), "repo/trader")
+                      for r, _, fs in os.walk("repo/trader") for f in fs)
+        self.assertEqual(kept, ["alerts.json", "briefs/2026-12-08.md", "state/news.json", "watchlist.json"])
+
+    def test_pull_restores_into_a_fresh_folder(self):
+        mo.sync("push", "repo", git=False)
+        shutil.rmtree("trader")
+        mo.sync("pull", "repo", git=False)
+        self.assertEqual(open("trader/state/news.json").read(), "trader/state/news.json")
+        self.assertTrue(os.path.isfile("trader/briefs/2026-12-08.md"))
+
+    def test_needs_a_git_checkout(self):
+        with self.assertRaises(mo.MorningError):
+            mo.sync("push", "nowhere", git=False)
+
+
 if __name__ == "__main__":
     unittest.main()

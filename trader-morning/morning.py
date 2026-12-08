@@ -11,6 +11,8 @@ is set up. Each tool keeps its own memory, so an item shows once.
     python3 morning.py watch remove TSLA
     python3 morning.py brief                       # the brief; saved to trader/briefs/<date>.md
     python3 morning.py brief --dry-run             # look without marking anything as seen
+    python3 morning.py sync pull --repo ../trader-bot-data   # restore from a PRIVATE git repo
+    python3 morning.py sync push --repo ../trader-bot-data   # save there after the brief
 
 It reads; it never trades. Not financial advice.
 """
@@ -233,6 +235,64 @@ def brief(tickers, dry_run=False, now=None, today=None):
     return "\n".join(out) + "\n"
 
 
+# ---------------------------------------------------------------- sync with a private repo
+
+# small files that cannot be rebuilt: what you watch, your rules, what you have seen
+SYNC_FILES = ["watchlist.json", "alerts.json", "config.json", "portfolio.json", "metrics.json"]
+SYNC_DIRS = ["briefs"]
+SYNC_STATE = ".json"  # trader/state/*.json; state/ptr-pdfs and the price caches are rebuilt
+
+
+def _sync_paths(base):
+    out = [f for f in SYNC_FILES if os.path.isfile(os.path.join(base, f))]
+    for d in SYNC_DIRS:
+        for root, _, files in os.walk(os.path.join(base, d)):
+            out += [os.path.relpath(os.path.join(root, f), base) for f in files]
+    st = os.path.join(base, "state")
+    if os.path.isdir(st):
+        out += [os.path.join("state", f) for f in os.listdir(st) if f.endswith(SYNC_STATE)
+                and os.path.isfile(os.path.join(st, f))]
+    return sorted(out)
+
+
+def _copy(paths, src, dst):
+    import shutil
+    for rel in paths:
+        os.makedirs(os.path.dirname(os.path.join(dst, rel)) or dst, exist_ok=True)
+        shutil.copy2(os.path.join(src, rel), os.path.join(dst, rel))
+    return len(paths)
+
+
+def _git(repo, *args):
+    p = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+    if p.returncode:
+        raise MorningError("git %s: %s" % (" ".join(args), (p.stderr or p.stdout).strip()))
+    return p.stdout
+
+
+def sync(action, repo, local="trader", git=True):
+    """pull: repo/trader -> ./trader. push: ./trader -> repo/trader, then commit and push.
+
+    The repo must be PRIVATE: it holds your watchlist, alerts and the contact
+    email in config.json."""
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        raise MorningError("%s is not a git checkout; clone your private data repo there" % repo)
+    remote = os.path.join(repo, "trader")
+    if action == "pull":
+        if git:
+            _git(repo, "pull", "-q", "--ff-only")
+        n = _copy(_sync_paths(remote), remote, local) if os.path.isdir(remote) else 0
+        return "Restored %d file(s) from %s." % (n, repo)
+    n = _copy(_sync_paths(local), local, remote)
+    if git:
+        _git(repo, "add", "-A", "trader")
+        if not _git(repo, "status", "--porcelain").strip():
+            return "Nothing changed; %s is up to date." % repo
+        _git(repo, "commit", "-q", "-m", "trader data %s" % _dt.date.today().isoformat())
+        _git(repo, "push", "-q")
+    return "Saved %d file(s) to %s." % (n, repo)
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv=None):
@@ -247,10 +307,21 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="do not mark anything as seen")
     p.add_argument("--now", help="ISO time for the market clock, for reproducible runs")
     p.add_argument("--out", default="trader/briefs", help="folder for <date>.md ('' to skip)")
+    p = sub.add_parser("sync", help="restore from or save to a PRIVATE git repo")
+    p.add_argument("action", choices=["pull", "push"])
+    p.add_argument("--repo", required=True, help="a local clone of your private data repo")
+    p.add_argument("--no-git", action="store_true", help="copy files only")
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
         return 2
+    if a.cmd == "sync":
+        try:
+            print(sync(a.action, a.repo, git=not a.no_git))
+        except MorningError as e:
+            print("error: %s" % e, file=sys.stderr)
+            return 1
+        return 0
     tickers = load_watchlist(a.file)
     if a.cmd == "watch":
         if a.action == "add":
