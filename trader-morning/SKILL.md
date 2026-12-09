@@ -53,9 +53,12 @@ Sections, each from the skill that owns it:
 | Congress | `trader-pelosi` ptr new, senate new | trades in your stocks, with the member's track record from `score.py`; plus any purchase, in any stock, by a member graded proven |
 | X | `trader-x` ask and scan | only if `XAI_API_KEY` is set: see below |
 
-**Flags.** A stock stands out when it has a cluster of insider buys, an
-earnings report filed yesterday, a new SEC filing, earnings within 3 days,
-an open-market insider buy or a Congress purchase. Up to 3 flagged stocks
+**Flags.** A stock stands out, in this order, when it has an earnings
+report filed yesterday, a new SEC filing, earnings within 3 days, a cluster
+of insider buys, an open-market insider buy or a Congress purchase. Company
+news comes first because the tests in docs/RESULTS.md found no edge in
+copying insider or Congress buys; those lines carry a one-line note saying
+so. Up to 3 flagged stocks
 get a focused X search ("how is X reacting to this?") in place of the
 plain scan; the rest get the scan, which only speaks when something
 changed. About $0.10 a search, inside trader-x's $1 daily cap.
@@ -73,7 +76,8 @@ the brief goes on.
 - The first brief shows a backlog (every Congress filing of the year that
   touches your stocks, recent insider trades). After that it is only new.
 - Insider sales are common and mostly planned (10b5-1) or for taxes. Open
-  market buys, and above all several insiders buying together, say more.
+  market buys say more about what insiders think, but buying after them did
+  not beat SPY in the 2020 to 2026 test.
 - Congress trades are disclosed up to 45 days late. The track record line
   says whether that member's past trades beat SPY after the filing date,
   which is the earliest you could have copied them.

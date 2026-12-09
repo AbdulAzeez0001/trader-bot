@@ -189,14 +189,15 @@ class Brief(unittest.TestCase):
         asked = [a for a in xs if a[0] == "ask"]
         self.assertEqual([a[1] for a in asked], ["NVDA"])
         why = asked[0][asked[0].index("--focus") + 1]
-        # the cluster buy ranks first, then the filing, the insider buy, the Congress buy
-        self.assertTrue(why.startswith("3 insiders buying shares"))
+        # the filing ranks first, then the cluster buy, the insider buy, the Congress buy
+        self.assertTrue(why.startswith("a new SEC filing"), why)
+        self.assertLess(why.index("3 insiders buying"), why.index("a stock purchase disclosed"))
         self.assertIn("a new SEC filing: NVIDIA filed a 8-K: results", why)
         self.assertIn("a stock purchase disclosed by Hon. A", why)
         scanned = [a for a in xs if a[0] == "scan"][0]
         self.assertIn("AAPL", scanned)
         self.assertNotIn("NVDA", scanned)  # not searched twice
-        self.assertIn("NVDA on X, about 3 insiders", text)
+        self.assertIn("NVDA on X, about a new SEC filing", text)
         self.assertIn("Posts discuss the 8-K. (mixed mood, busy chatter)", text)
 
     def test_at_most_three_focused_searches(self):
@@ -246,6 +247,7 @@ DAY1 = """# Morning brief, 2026-12-07: NVDA, AAPL
 ## Congress
 - NVDA: Hon. A, purchase, $1,001 - $15,000, traded 2026-11-20, filed 2026-12-05
   Track record: B.
+- Tested 2024 to 2026: copying every member's buys lost to SPY; a good past record carried forward only weakly (docs/RESULTS.md). Context, not a signal.
 
 ## X
 - X: nothing new.
@@ -272,8 +274,8 @@ class Week(unittest.TestCase):
     def test_parse_brief(self):
         sec = mo.parse_brief(DAY1)
         self.assertEqual(sec["Price alerts"], ["ALERT: NVDA below $117"])
-        self.assertEqual(sec["Congress"], ["NVDA: Hon. A, purchase, $1,001 - $15,000, traded 2026-11-20, "
-                                           "filed 2026-12-05 | Track record: B."])
+        self.assertEqual(sec["Congress"][:1], ["NVDA: Hon. A, purchase, $1,001 - $15,000, traded 2026-11-20, "
+                                               "filed 2026-12-05 | Track record: B."])
 
     def test_week_change(self):
         closes = [("2026-11-28", 100.0), ("2026-12-01", 110.0), ("2026-12-08", 99.0)]
@@ -301,6 +303,7 @@ class Week(unittest.TestCase):
         self.assertIn("12-07: NVDA FILING", text)
         self.assertIn("plus 2 headline(s)", text)
         self.assertIn("## Insider trades\n- nothing this week", text)
+        self.assertNotIn("Context, not a signal", text)  # the daily note is not repeated
         self.assertIn("next report around 2027-02-24", text)
         # prices go to their own folder and are refetched, never into the backtest's history
         bt = [a for n, a in calls if n == "backtest"][0]

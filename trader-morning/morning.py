@@ -46,6 +46,17 @@ MAX_FOCUS = 3  # focused X searches per brief, at about $0.10 each
 EARNINGS_SOON = 3  # days: flag a report this close
 
 
+# What gets the focused X searches first. Company news moves prices; the tests in
+# docs/RESULTS.md found no edge in copying insider or Congress buys, so those
+# come last.
+RANK = {"reported": 0, "filing": 1, "earnings due": 2, "cluster": 3, "insider buy": 4, "congress": 5}
+
+INSIDER_NOTE = ("Tested 2020 to 2026: buying after insider purchases, clusters included, did not "
+                "beat SPY per trade (docs/RESULTS.md). Context, not a signal.")
+CONGRESS_NOTE = ("Tested 2024 to 2026: copying every member's buys lost to SPY; a good past record "
+                 "carried forward only weakly (docs/RESULTS.md). Context, not a signal.")
+
+
 def flag(flags, ticker, reason, rank):
     """Remember why a ticker stood out today; lower rank = asked about first."""
     if flags is not None:
@@ -160,7 +171,7 @@ def section_news(tickers, dry_run, flags=None):
         heads = [i for i in mine if i.get("kind") == "headline"]
         for i in filings:  # SEC filings first: they are the company's own words
             out.append("%s FILING: %s %s" % (t, i["title"], i.get("link", "")))
-            flag(flags, t, "a new SEC filing: %s" % i["title"], 1)
+            flag(flags, t, "a new SEC filing: %s" % i["title"], RANK["filing"])
         for i in heads[:MAX_NEWS]:
             out.append("%s: %s" % (t, i["title"]))
         if len(heads) > MAX_NEWS:
@@ -186,15 +197,17 @@ def section_insiders(tickers, dry_run, flags=None):
         for r in item.get("trades") or []:
             verb = "BOUGHT" if r["code"] == "P" else "SOLD"
             if r["code"] == "P":
-                flag(flags, item["ticker"], "an open-market insider purchase by %s (%s)" % (r["insider"], r["role"]), 2)
+                flag(flags, item["ticker"], "an open-market insider purchase by %s (%s)" % (r["insider"], r["role"]), RANK["insider buy"])
             out.append("%s: %s (%s) %s $%s on %s%s" % (
                 item["ticker"], r["insider"], r["role"], verb,
                 "{:,.0f}".format(r["value"]) if r.get("value") else "?", r["date"],
                 sale_note(r)))
         for c in item.get("clusters") or []:
-            flag(flags, item["ticker"], "%d insiders buying shares within days of each other" % len(c["insiders"]), 0)
+            flag(flags, item["ticker"], "%d insiders buying shares within days of each other" % len(c["insiders"]), RANK["cluster"])
             out.append("%s: CLUSTER BUY, %d insiders bought $%s between %s and %s" % (
                 item["ticker"], len(c["insiders"]), "{:,.0f}".format(c["value"]), c["start"], c["end"]))
+    if any(" BOUGHT " in o or "CLUSTER BUY" in o for o in out):
+        out.append(INSIDER_NOTE)
     return out or ["Insiders: no new open-market trades."]
 
 
@@ -237,11 +250,13 @@ def section_congress(tickers, dry_run, flags=None):
             out.append("%s: %s, %s, %s, traded %s, filed %s" % (
                 r["ticker"], who, what, r.get("amount"), r.get("date"), report.get("filed")))
             if is_purchase(r):
-                flag(flags, r["ticker"].upper(), "a stock purchase disclosed by %s" % who, 3)
+                flag(flags, r["ticker"].upper(), "a stock purchase disclosed by %s" % who, RANK["congress"])
         line = sc.track_record(scores, who) if sc is not None else None
         if line:
             out.append("    " + line)
     out += proven_buys(data.get("reports") or [], tickers, scores, sc)
+    if out:
+        out.append(CONGRESS_NOTE)
     unread = [r for r in data.get("reports") or [] if not r.get("report") or r["report"].get("scanned")]
     tail = "%d new filing(s) from Congress%s; none touch your stocks." % (
         len(new), " (%d scanned or unreadable)" % len(unread) if unread else "")
@@ -291,20 +306,20 @@ def section_earnings(tickers, today, flags=None):
         fresh = 3 if _dt.date.fromisoformat(today).weekday() == 0 else 1
         if 0 <= n["days_since_last"] <= fresh:
             out.append("%s: REPORTED %s. The earnings 8-K is under News and filings." % (t, n["last"]))
-            flag(flags, t, "the earnings report filed %s" % n["last"], 0)
+            flag(flags, t, "the earnings report filed %s" % n["last"], RANK["reported"])
             continue
         if n["days_until"] < 0:  # inside the window, past the estimate, no 8-K yet
             out.append("%s SOON: expected around %s and not yet filed (window to %s)%s" % (
                 t, n["estimate"], n["window"][1], ". " + n["note"] if n.get("note") else ""))
             if n["days_until"] >= -7:
-                flag(flags, t, "earnings due (expected around %s)" % n["estimate"], 1)
+                flag(flags, t, "earnings due (expected around %s)" % n["estimate"], RANK["earnings due"])
             continue
         soon = n["days_until"] <= EARNINGS_SOON
         out.append("%s%s: next report around %s, %d day(s) away (estimate, window %s to %s)%s" % (
             t, " SOON" if soon else "", n["estimate"], n["days_until"], n["window"][0], n["window"][1],
             ". " + n["note"] if n.get("note") else ""))
         if soon:
-            flag(flags, t, "earnings expected around %s" % n["estimate"], 1)
+            flag(flags, t, "earnings expected around %s" % n["estimate"], RANK["earnings due"])
     if out:
         out.append("Dates are estimated from last year's earnings 8-Ks; the company announces the real one.")
     return out
@@ -390,8 +405,8 @@ WEEK_HISTORY = "trader/cache/week"  # its own folder: never overwrite the backte
 # brief section -> which of its lines a weekly page keeps
 WEEK_KEEP = [("Price alerts", lambda l: l.startswith("ALERT")),
              ("News and filings", lambda l: " FILING: " in l),
-             ("Insider trades", lambda l: not l.startswith("Insiders:")),
-             ("Congress", lambda l: not l.startswith("Congress:")),
+             ("Insider trades", lambda l: not l.startswith("Insiders:") and l != INSIDER_NOTE),
+             ("Congress", lambda l: not l.startswith("Congress:") and l != CONGRESS_NOTE),
              ("X", lambda l: not l.startswith("X:"))]
 
 
