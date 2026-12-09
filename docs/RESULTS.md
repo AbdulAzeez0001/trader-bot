@@ -124,6 +124,25 @@ Why the portfolio and the per-trade numbers disagree: the backtest brings every 
 
 Per trade, the lead disappears. Of 2,703 cluster buys held 63 trading days, 1,983 have prices: they averaged -0.3 points vs IWM (46% beat it) and -0.7 vs SPY. The other 720 (27%) have no prices, mostly delisted, merged or bankrupt companies. If they returned 0%, the average falls to -0.8 points vs IWM; at -30% it falls to -8.8. They would need to average +3% each just to break even with IWM. Some were takeovers at a premium, so that is possible, but nothing here shows an edge. The portfolio's lead over IWM comes from how the equal-weight portfolio compounded over time, not from the average trade.
 
+### Rerun without rebalancing (`run --no-rebalance`)
+
+The same two files, rebuilt from SEC's bulk data on 2026-12-09 (the default runs reproduce the numbers above), replayed the way a follower would really trade them: each buy takes one slice of the portfolio (its value that day divided by `--slots`), is held untouched for 90 days, and is sold whole. Nothing is trimmed or topped up. `--slots` auto is the number of stocks the equal-weight version holds on an average day (103 for the cluster file, 161 for the officers file). 2020-10 to 2026-12; SPY returned +135.0% and IWM +90.8%.
+
+| file, cost | rebalanced: trades, return | no rebalance: trades, return, Sharpe, worst drop |
+| --- | --- | --- |
+| cluster, 5 bps | 102,729, +110.9% | 3,340, +50.5%, 0.46, -36.3% |
+| cluster, 25 bps | 102,692, +73.7% | 3,338, +40.8%, 0.40, -36.8% |
+| cluster, 50 bps | 102,683, +36.4% | 3,336, +31.2%, 0.34, -37.4% |
+| officers, 5 bps | 174,247, +169.8% | 5,362, +65.0%, 0.56, -27.8% |
+| officers, 25 bps | 174,206, +123.3% | 5,356, +54.7%, 0.50, -28.7% |
+| officers, 50 bps | 174,198, +76.4% | 5,354, +42.1%, 0.42, -29.9% |
+
+Without rebalancing the trade count falls to about two per buy taken, cost stops driving the result, and the lead over SPY is gone at every cost: -84.5 points (cluster) and -70.0 (officers) at 5 bps. Part of that gap is cash: with these slots the portfolio was on average 66% (cluster) and 67% (officers) invested, because buys come in bursts. Against SPY or IWM held at the same fraction each day, at 25 bps the cluster file returned +40.8% against +84.3% (SPY) and +64.1% (IWM), and the officers file +54.7% against +85.9% and +64.9%. So it lags small caps even after allowing for the idle cash.
+
+The answer does not depend on the slot count: 25, 50, 100 and 200 slots at 25 bps gave +31.2% to +54.0% (cluster) and +47.9% to +58.1% (officers), all behind SPY and IWM. A 180-day hold did worse (+30.4% and +36.0%). By halves at 25 bps, the cluster file returned -2.6% in 2020-10 to 2023-09 (SPY +32.6%, IWM +20.6%) and +45.8% from 2023-10 (SPY +75.6%, IWM +61.2%); the officers file +8.4% and +38.6%. Both lag IWM in both halves. Buys skipped for want of a price (720 cluster, 1,386 officers, mostly delisted stocks) still flatter these numbers.
+
+The paper lead in the first table was the rebalancing, not the insiders. A follower who buys each signal and holds it would have done clearly worse than an index fund, which agrees with the per-trade numbers.
+
 ## Bugs real data exposed (all fixed)
 
 | found | fix |
