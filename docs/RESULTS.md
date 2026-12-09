@@ -107,6 +107,19 @@ Fair test: members are ranked only on trades filed up to a cutoff, then followed
 
 Points are per trade vs SPY. Mullin stayed positive in both tests (+1.3 and +1.5). The members picked beat the average member in both splits, but by small amounts on few trades, and the rank correlation is weak, so this is a hint, not an edge. Following every member's purchases lost to SPY.
 
+## 5. Insider cluster buying (Form 4)
+
+Data: SEC Form 4 bulk files, 2020q4 to 2026q1. Open-market purchases (code P) by officers and directors, at least $10,000 and $1 a share, in stocks where two or more insiders bought, with 4/A repeats dropped. Each buy is held 90 days from the day after the filing, equal weight, 5 bps per trade.
+
+| period | strategy | IWM (small caps) | SPY |
+| --- | --- | --- | --- |
+| 2020-10 to 2026-12, 90-day hold | +110.9% (Sharpe 0.65) | +90.1% (0.58) | +135.3% (0.91) |
+| 2020-10 to 2026-12, 180-day hold | +96.8% (0.61) | | +135.3% (0.91) |
+| 2020-10 to 2023-09 | +22.0% (0.39) | +20.1% (0.38) | +33.9% (0.64) |
+| 2023-10 to 2026-12 | +74.5% (0.95) | +60.7% (0.81) | +75.8% (1.20) |
+
+The stocks are mostly small companies, so IWM is the fair yardstick. Against it the strategy came out ahead in both halves, by 1.8 and 13.9 points, but it never beat SPY. 350 of the 1,504 tickers had no price history (mostly delisted, merged or bankrupt) and were dropped, which flatters the result, so most or all of the lead over IWM may be that bias. Not tested: the $100k officers-only file (its prices did not finish downloading).
+
 ## Bugs real data exposed (all fixed)
 
 | found | fix |
