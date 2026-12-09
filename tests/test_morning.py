@@ -451,3 +451,38 @@ class ProvenBuys(unittest.TestCase):
         self.assertIn("Track record: PROVEN", out[1])
         self.assertNotIn("Lucky", " ".join(out))
         self.assertEqual(mo.proven_buys(reports, ["NVDA"], None, sc), [])
+
+
+class Preview(unittest.TestCase):
+    ROWS = [  # newest first; the October quarter is missing, as for NVDA in December 2026
+        {"end": "2026-07-26", "fiscal": "Q2 2027", "filed": "2026-08-26", "revenue": 96.2e9,
+         "revenue_yoy": 105.9, "eps_diluted": 2.46, "eps_yoy": 127.8, "gross_margin": 75.0,
+         "operating_margin": 66.2},
+        {"end": "2026-04-26", "fiscal": "Q1 2027", "filed": "2026-05-28", "revenue": 81.6e9, "eps_diluted": 2.39},
+        {"end": "2026-01-25", "fiscal": "Q4 2026", "filed": "2026-02-25", "revenue": 68.1e9, "eps_diluted": 1.76},
+        {"end": "2025-10-26", "fiscal": "Q3 2026", "filed": "2025-11-19", "revenue": 57.0e9, "eps_diluted": 1.30}]
+
+    def test_year_ago_quarter_by_date_and_stale_note(self):
+        lines = mo.preview_lines("NVDA", self.ROWS, {"estimate": "2027-02-24", "last": "2026-11-17"})
+        self.assertIn("last quarter (Q2 2027, to 2026-07-26) revenue $96.20B (+105.9% vs a year earlier)", lines[0])
+        self.assertIn("Behind: the last earnings release (8-K, 2026-11-17)", lines[1])
+        # the quarter a year before the one about to be reported, not the fourth row
+        self.assertIn("(Q4 2026) brought revenue $68.10B and EPS $1.76", lines[2])
+
+    def test_up_to_date_numbers_have_no_note(self):
+        lines = mo.preview_lines("NVDA", self.ROWS, {"estimate": "2026-11-19", "last": "2026-08-26"})
+        self.assertEqual(len(lines), 2)
+        self.assertIn("(Q3 2026)", lines[1])
+        self.assertEqual(mo.preview_lines("X", []), ["X before the report: no quarterly numbers in its SEC filings."])
+
+    def test_preview_only_close_to_the_report(self):
+        def answers(days):
+            n = {"estimate": "2027-01-28", "days_until": days, "days_since_last": 80, "last": "2026-10-30",
+                 "window": ["2027-01-21", "2027-02-04"]}
+            return {"analyst": (0, {"earnings": [{"ticker": "AAPL", "next": n}]}, "")}
+        for days, want in ((6, 1), (5, 2)):
+            calls = []
+            with mock.patch.object(mo, "run_tool", fake(answers(days), calls)):
+                mo.section_earnings(["AAPL"], "2027-01-23", {})
+            self.assertEqual(len(calls), want, days)
+        self.assertIn("--quarters", calls[1][1])

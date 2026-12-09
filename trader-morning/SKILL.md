@@ -68,6 +68,12 @@ changed. About $0.10 a search, inside trader-x's $1 daily cap.
 year-end report is handled. They are not announced dates; the company
 posts the real one a few weeks ahead.
 
+**Before a report.** From 5 days before an estimated report, the brief adds
+the last quarter's revenue, diluted EPS and margins from the company's SEC
+filings, and the same quarter a year earlier, which the coming report will
+be measured against. If the company has released earnings since its last
+10-Q or 10-K, a line says the numbers are behind. No analyst forecasts.
+
 A section that cannot reach its source says so in one line and the rest of
 the brief goes on.
 

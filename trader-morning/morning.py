@@ -44,6 +44,7 @@ WATCHLIST = "trader/watchlist.json"
 MAX_NEWS = 4  # per ticker
 MAX_FOCUS = 3  # focused X searches per brief, at about $0.10 each
 EARNINGS_SOON = 3  # days: flag a report this close
+PREVIEW_DAYS = 5  # days: show last quarter's numbers before a report this close
 
 
 # What gets the focused X searches first. Company news moves prices; the tests in
@@ -297,8 +298,12 @@ def section_earnings(tickers, today, flags=None):
     if data is None:
         return ["Earnings: could not estimate (%s)." % _err(err, "no answer")]
     out = []
+    ahead = []
     for e in data.get("earnings") or []:
         t, n = e["ticker"], e.get("next") or {}
+        if "estimate" in n and n["days_until"] <= PREVIEW_DAYS and not (
+                0 <= n["days_since_last"] <= (3 if _dt.date.fromisoformat(today).weekday() == 0 else 1)):
+            ahead.append((t, n))
         if "estimate" not in n:
             out.append("%s: %s" % (t, n.get("note") or "no earnings 8-Ks found"))
             continue
@@ -320,8 +325,67 @@ def section_earnings(tickers, today, flags=None):
             ". " + n["note"] if n.get("note") else ""))
         if soon:
             flag(flags, t, "earnings expected around %s" % n["estimate"], RANK["earnings due"])
+    if ahead:
+        out += earnings_preview(ahead)
     if out:
         out.append("Dates are estimated from last year's earnings 8-Ks; the company announces the real one.")
+    return out
+
+
+def _usd(v):
+    return "$%.2fB" % (v / 1e9) if abs(v) >= 1e9 else "$%.0fM" % (v / 1e6)
+
+
+def _pct(v, what="vs a year earlier"):
+    return " (%+.1f%% %s)" % (v, what) if v is not None else ""
+
+
+def preview_lines(t, rows, nxt=None):
+    """Last quarter's numbers, and the year-ago quarter the next report is compared with.
+
+    nxt is the next-earnings estimate: its date picks the year-ago quarter (the
+    last one ending a year before it), and its last 8-K shows stale numbers."""
+    nxt = nxt or {}
+    if not rows:
+        return ["%s before the report: no quarterly numbers in its SEC filings." % t]
+    last = rows[0]
+    out = ["%s before the report: last quarter (%s, to %s) revenue %s%s, diluted EPS %s%s, "
+           "gross margin %s, operating margin %s." % (
+               t, last.get("fiscal"), last.get("end"),
+               _usd(last["revenue"]) if last.get("revenue") is not None else "?", _pct(last.get("revenue_yoy")),
+               "$%.2f" % last["eps_diluted"] if last.get("eps_diluted") is not None else "?",
+               _pct(last.get("eps_yoy")),
+               "%.1f%%" % last["gross_margin"] if last.get("gross_margin") is not None else "?",
+               "%.1f%%" % last["operating_margin"] if last.get("operating_margin") is not None else "?")]
+    if nxt.get("last") and last.get("filed") and nxt["last"] > last["filed"]:
+        out.append("    Behind: the last earnings release (8-K, %s) is newer than these numbers; its "
+                   "10-Q is not in SEC's data yet." % nxt["last"])
+    base = None
+    if nxt.get("estimate"):
+        cut = (_dt.date.fromisoformat(nxt["estimate"]) - _dt.timedelta(days=365)).isoformat()
+        older = [r for r in rows if (r.get("end") or "9") < cut]
+        base = max(older, key=lambda r: r["end"]) if older else None
+    if base:
+        out.append("    The bar: a year earlier that quarter (%s) brought revenue %s and EPS %s. "
+                   "Growth is measured against these." % (
+                       base.get("fiscal"),
+                       _usd(base["revenue"]) if base.get("revenue") is not None else "?",
+                       "$%.2f" % base["eps_diluted"] if base.get("eps_diluted") is not None else "?"))
+    return out
+
+
+def earnings_preview(ahead):
+    """ahead: [(ticker, next-earnings estimate)]."""
+    tickers = [t for t, _ in ahead]
+    _, data, err = run_tool("analyst", tickers + ["--no-filings", "--quarters", "8", "--json"], timeout=300)
+    if not isinstance(data, list):
+        return ["Earnings preview: could not read the numbers (%s)." % _err(err, "no answer")]
+    by = {d.get("ticker"): d for d in data}
+    out = []
+    for t, n in ahead:
+        rows = ((by.get(t) or {}).get("result") or {}).get("rows") or []
+        out += preview_lines(t, rows, n)
+    out.append("Analyst forecasts are not included: these are the company's own past numbers.")
     return out
 
 
