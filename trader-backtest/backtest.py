@@ -9,6 +9,7 @@ compares it with simply holding a benchmark (SPY by default).
     python3 backtest.py prices --signals trader/backtest/signals.json --start 2024-01-01
     python3 backtest.py run trader/backtest/signals.json             # the report
     python3 backtest.py run trader/backtest/signals.json --at actual # with zero delay (hindsight)
+    python3 backtest.py run trader/backtest/signals.json --no-rebalance --slots 50  # events: buy and hold
 
 Two kinds of signal file:
   - snapshots: dated target portfolios (from 13F filings). Each has the date
@@ -525,6 +526,122 @@ def simulate(snapshots, history, calendar, at="public", cash=10000.0, cost_bps=5
     return curve, trades, notes
 
 
+def typical_open(events, at="public", hold_days=HOLD_DAYS):
+    """How many stocks the equal-weight version holds on an average day (at least 1).
+
+    The default --slots for --no-rebalance. It looks at the whole period, so it
+    is a sizing choice made with hindsight; give --slots N to fix it up front."""
+    snaps = events_to_snapshots(events, at=at, hold_days=hold_days)
+    total = days = 0
+    for s, nxt in zip(snaps, snaps[1:]):
+        span = (d(nxt[at]) - d(s[at])).days
+        total += len(s["targets"]) * span
+        days += span
+    return max(1, int(math.ceil(total / float(days)))) if days else 1
+
+
+def simulate_events(events, history, calendar, at="public", cash=10000.0, cost_bps=5.0, lag=1,
+                    cash_pct=0.0, start=None, end=None, hold_days=HOLD_DAYS, slots=20):
+    """Buy and hold each event without rebalancing. Returns (curve, trades, notes).
+
+    Each buy spends one slice: (value of the portfolio that morning) x
+    (1 - cash_pct) / slots, or the cash left if that is less. A buy that would
+    get under half a slice is skipped. A stock already held is not added to. A
+    position is never trimmed: it is sold whole on a disclosed sale or on the
+    trading day after hold_days, at that day's close."""
+    notes, trades = [], []
+    buys, sells = {}, {}
+    late = 0
+    for ev in sorted(events, key=lambda e: (e[at], e["ticker"])):
+        i = trading_index(calendar, d(ev[at]), lag)
+        if i is None:
+            late += 1
+            continue
+        (buys if ev["side"] == "buy" else sells).setdefault(calendar[i], []).append(ev)
+    if late:
+        notes.append("%d event(s) fall after the last price; not traded." % late)
+    if not buys:
+        raise BacktestError("no buy falls inside the price history")
+    first = min(buys)
+    if start:
+        sday = d(start)
+        early = sum(len(v) for k, v in buys.items() if k < sday)
+        if early:
+            notes.append("%d buy(s) before %s not traded: this mode starts with cash." % (early, start))
+        first = sday
+    last = d(end) if end else calendar[-1]
+    days = [c for c in calendar if first <= c <= last]
+    if not days:
+        raise BacktestError("no trading days between %s and %s" % (first, last))
+    ends = {t: max(h) for t, h in history.items() if h}
+    rate = cost_bps / 10000.0
+    shares, money, curve = {}, float(cash), []
+    expiry = {}  # ticker -> trading day it is sold if no sale is disclosed
+    skipped_cash, skipped_price, repeats = [], 0, 0
+
+    def value_on(day):
+        return money + sum(n * price_on(history[t], day) for t, n in shares.items())
+
+    def sell(t, day):
+        nonlocal money
+        p = price_on(history[t], day)
+        usd = shares.pop(t) * p
+        cost = usd * rate
+        money += usd - cost
+        expiry.pop(t, None)
+        trades.append({"date": day.isoformat(), "ticker": t, "side": "sell", "usd": round(usd, 2),
+                       "price": round(p, 4), "cost": round(cost, 2)})
+
+    for day in days:
+        # sells first: disclosed sales, then positions past their hold
+        for ev in sells.get(day, []):
+            if ev["ticker"] in shares:
+                sell(ev["ticker"], day)
+        for t in sorted(t for t, e in expiry.items() if e <= day):
+            sell(t, day)
+        todays = buys.get(day, [])
+        if todays:
+            slice_usd = value_on(day) * (1 - cash_pct / 100.0) / slots
+            for ev in todays:
+                t = ev["ticker"]
+                if t in shares:
+                    repeats += 1
+                    continue
+                p = price_on(history.get(t), day)
+                if p is None or day > ends[t]:
+                    skipped_price += 1
+                    continue
+                usd = min(slice_usd, money / (1 + rate))
+                if usd < slice_usd / 2:
+                    skipped_cash.append((day, t))
+                    continue
+                cost = usd * rate
+                money -= usd + cost
+                shares[t] = usd / p
+                gone = d(ev[at]) + _dt.timedelta(days=hold_days + 1)
+                j = trading_index(calendar, gone, lag)
+                expiry[t] = calendar[j] if j is not None else _dt.date.max
+                trades.append({"date": day.isoformat(), "ticker": t, "side": "buy",
+                               "usd": round(usd, 2), "price": round(p, 4), "cost": round(cost, 2)})
+        curve.append((day, value_on(day)))
+    nbuys = sum(1 for t in trades if t["side"] == "buy")
+    notes.append("No rebalancing: %d buys of 1/%d of the portfolio each, %d sells; %d still held "
+                 "at the end." % (nbuys, slots, len(trades) - nbuys, len(shares)))
+    if skipped_cash:
+        notes.append("%d buy(s) skipped for want of cash (all %d slots full), first %s %s, "
+                     "last %s %s. Raise --slots to take more of them." % (
+                         len(skipped_cash), slots, skipped_cash[0][0], skipped_cash[0][1],
+                         skipped_cash[-1][0], skipped_cash[-1][1]))
+    if skipped_price:
+        notes.append("%d buy(s) skipped: no price for the stock that day." % skipped_price)
+    if repeats:
+        notes.append("%d buy(s) of a stock already held were ignored (no adding)." % repeats)
+    for t in shares:
+        if ends.get(t) and ends[t] < last:
+            notes.append("%s price history ends on %s; held at that price after." % (t, ends[t]))
+    return curve, trades, notes
+
+
 def hold(series, calendar_days, cash):
     """Buy and hold one ticker over the same days."""
     p0 = price_on(series, calendar_days[0])
@@ -559,7 +676,8 @@ def stats(curve):
 
 
 def run(sig, history_dir, at="public", cash=10000.0, cost_bps=5.0, lag=1, cash_pct=0.0,
-        benchmark="SPY", start=None, end=None, hold_days=HOLD_DAYS, adjusted=True):
+        benchmark="SPY", start=None, end=None, hold_days=HOLD_DAYS, adjusted=True,
+        rebalance=True, slots=None):
     bench = read_history(history_dir, benchmark, adjusted)
     if not bench:
         raise BacktestError("no price history for the benchmark %s in %s. Run: backtest.py "
@@ -568,15 +686,31 @@ def run(sig, history_dir, at="public", cash=10000.0, cost_bps=5.0, lag=1, cash_p
     tickers = signal_tickers(sig)
     history = {t: read_history(history_dir, t, adjusted) for t in tickers}
     no_hist = sorted(t for t, h in history.items() if not h)
-    snaps = (sig["signals"] if sig["kind"] == "snapshots"
-             else events_to_snapshots(sig["signals"], at=at, hold_days=hold_days))
-    curve, trades, notes = simulate(snaps, history, calendar, at=at, cash=cash, cost_bps=cost_bps,
-                                    lag=lag, cash_pct=cash_pct, start=start, end=end)
+    if not rebalance:
+        if sig["kind"] != "events":
+            raise BacktestError("--no-rebalance is for event signals (Form 4, Congress); a 13F "
+                                "snapshot is a whole portfolio and is always rebalanced to it")
+        auto = not slots
+        slots = slots or typical_open(sig["signals"], at=at, hold_days=hold_days)
+        curve, trades, notes = simulate_events(sig["signals"], history, calendar, at=at, cash=cash,
+                                               cost_bps=cost_bps, lag=lag, cash_pct=cash_pct,
+                                               start=start, end=end, hold_days=hold_days,
+                                               slots=slots)
+        if auto:
+            notes.insert(0, "--slots auto: %d, the number of stocks the equal-weight version holds "
+                            "on an average day (chosen with hindsight)." % slots)
+    else:
+        snaps = (sig["signals"] if sig["kind"] == "snapshots"
+                 else events_to_snapshots(sig["signals"], at=at, hold_days=hold_days))
+        curve, trades, notes = simulate(snaps, history, calendar, at=at, cash=cash,
+                                        cost_bps=cost_bps, lag=lag, cash_pct=cash_pct,
+                                        start=start, end=end)
     days = [c for c, _ in curve]
     bcurve = hold(bench, days, cash)
     s, b = stats(curve), stats(bcurve)
     out = {"source": sig.get("source"), "filer": sig.get("filer"), "at": at, "lag_days": lag,
            "cost_bps": cost_bps, "cash_pct": cash_pct, "benchmark": benchmark, "start_cash": cash,
+           "rebalance": rebalance, "slots": None if rebalance else slots,
            "strategy": s, "benchmark_stats": b,
            "excess_return_pct": round(s["total_return_pct"] - b["total_return_pct"], 2),
            "beat_benchmark": s["end_value"] > b["end_value"],
@@ -734,7 +868,9 @@ def render(r):
         who, "%d trading day(s) after" % r["lag_days"], r["at"], r["benchmark"]),
         "%s to %s, $%s start, %.0f bps per trade, %.0f%% kept in cash" % (
             s["start"], s["end"], "{:,.0f}".format(r.get("start_cash", s["start_value"])),
-            r["cost_bps"], r["cash_pct"]),
+            r["cost_bps"], r["cash_pct"])] + (
+        ["No rebalancing: each buy is 1/%d of the portfolio, held whole until sold" % r["slots"]]
+        if r.get("rebalance") is False else []) + [
         "",
         "%-22s %14s %14s" % ("", "strategy", r["benchmark"]),
         "%-22s %14s %14s" % ("end value", "${:,.0f}".format(s["end_value"]),
@@ -844,6 +980,12 @@ def _parser():
     p.add_argument("--cash-pct", type=float, default=0.0, help="percent kept in cash")
     p.add_argument("--hold-days", type=int, default=HOLD_DAYS,
                    help="events only: sell after this many days if no sale is disclosed")
+    p.add_argument("--no-rebalance", action="store_true",
+                   help="events only: each buy takes one slice of the portfolio and is held "
+                        "untouched until sold; nothing is trimmed or topped up")
+    p.add_argument("--slots", type=int,
+                   help="with --no-rebalance: each buy is 1/SLOTS of the portfolio's value "
+                        "(default: the average number of stocks the equal-weight run holds)")
     p.add_argument("--benchmark", default="SPY")
     p.add_argument("--start")
     p.add_argument("--end")
@@ -940,7 +1082,12 @@ def _run(a):
         sig = _read_json(a.signals)
         kw = dict(cash=a.cash, cost_bps=a.cost_bps, lag=a.lag, cash_pct=a.cash_pct,
                   benchmark=a.benchmark.upper(), start=a.start, end=a.end,
-                  hold_days=a.hold_days, adjusted=not a.unadjusted)
+                  hold_days=a.hold_days, adjusted=not a.unadjusted,
+                  rebalance=not a.no_rebalance, slots=a.slots)
+        if a.slots is not None and a.slots < 1:
+            raise BacktestError("--slots must be 1 or more")
+        if a.slots is not None and not a.no_rebalance:
+            raise BacktestError("--slots goes with --no-rebalance")
         r = compare(sig, a.history, **kw) if a.at == "both" else run(sig, a.history, at=a.at, **kw)
         if a.out:
             _write_json(a.out, r)

@@ -213,6 +213,104 @@ class Events(unittest.TestCase):
         self.assertEqual(bt.signals_pelosi([rep], members=["nobody"])["signals"], [])
 
 
+class NoRebalance(Tmp):
+    """--no-rebalance: each event buys one slice and holds it whole until it is sold."""
+
+    def setUp(self):
+        super().setUp()
+        self.cal = weekdays(D(2026, 1, 1), D(2026, 3, 31))
+        self.series("SPY", {day: 100.0 for day in self.cal})
+        # AAA doubles over the period; BBB and CCC are flat; ZIG jumps up and down every day
+        n = len(self.cal)
+        self.series("AAA", {day: 10.0 + 10.0 * i / (n - 1) for i, day in enumerate(self.cal)})
+        self.series("BBB", {day: 50.0 for day in self.cal})
+        self.series("CCC", {day: 20.0 for day in self.cal})
+        self.series("ZIG", {day: 10.0 if i % 2 else 12.0 for i, day in enumerate(self.cal)})
+
+    def sig(self, events):
+        return {"kind": "events", "source": "test",
+                "signals": [{"public": p, "actual": p, "ticker": t, "side": s} for p, t, s in events]}
+
+    def test_each_event_is_one_buy_and_one_sell(self):
+        events = [("2026-01-02", "AAA", "buy"), ("2026-01-09", "BBB", "buy"),
+                  ("2026-01-16", "CCC", "buy"), ("2026-01-23", "ZIG", "buy")]
+        r = bt.run(self.sig(events), self.hist, cost_bps=0, hold_days=30, rebalance=False, slots=4)
+        self.assertEqual(r["trades"], 2 * len(events))
+        self.assertFalse(r["rebalance"])
+        self.assertEqual(r["slots"], 4)
+        # the rebalancing default trades far more on the same events
+        full = bt.run(self.sig(events), self.hist, cost_bps=0, hold_days=30)
+        self.assertGreater(full["trades"], r["trades"])
+        for t in ("AAA", "BBB", "CCC", "ZIG"):
+            sides = [x["side"] for x in r["trade_log"] if x["ticker"] == t]
+            self.assertEqual(sides, ["buy", "sell"], t)
+
+    def test_held_positions_are_never_trimmed(self):
+        events = [("2026-01-02", "AAA", "buy"), ("2026-01-20", "BBB", "buy")]
+        r = bt.run(self.sig(events), self.hist, cost_bps=0, hold_days=365, rebalance=False, slots=4)
+        aaa = [x for x in r["trade_log"] if x["ticker"] == "AAA"]
+        self.assertEqual([x["side"] for x in aaa], ["buy"])  # BBB joining did not touch AAA
+        self.assertAlmostEqual(aaa[0]["usd"], 2500.0, places=2)
+        # BBB's slice is a quarter of the value on its day, AAA's gain included
+        bbb = [x for x in r["trade_log"] if x["ticker"] == "BBB"][0]
+        self.assertGreater(bbb["usd"], 2500.0)
+        # with two slots the cash left (5000) caps the second buy below its slice
+        r2 = bt.run(self.sig(events), self.hist, cost_bps=0, hold_days=365, rebalance=False, slots=2)
+        self.assertAlmostEqual(r2["trade_log"][1]["usd"], 5000.0, places=2)
+
+    def test_a_buy_with_no_cash_is_skipped_and_said(self):
+        events = [("2026-01-02", "BBB", "buy"), ("2026-01-05", "CCC", "buy"),
+                  ("2026-01-06", "ZIG", "buy")]
+        r = bt.run(self.sig(events), self.hist, cost_bps=0, hold_days=365, rebalance=False, slots=2)
+        self.assertEqual(sorted(x["ticker"] for x in r["trade_log"]), ["BBB", "CCC"])
+        self.assertTrue(any("skipped for want of cash" in n and "ZIG" in n for n in r["notes"]))
+
+    def test_a_disclosed_sale_frees_the_slot(self):
+        events = [("2026-01-02", "BBB", "buy"), ("2026-01-05", "BBB", "sell"),
+                  ("2026-01-06", "CCC", "buy")]
+        r = bt.run(self.sig(events), self.hist, cost_bps=0, hold_days=365, rebalance=False, slots=1)
+        self.assertEqual([(x["ticker"], x["side"]) for x in r["trade_log"]],
+                         [("BBB", "buy"), ("BBB", "sell"), ("CCC", "buy")])
+
+    def test_repeat_buys_do_not_add(self):
+        events = [("2026-01-02", "AAA", "buy"), ("2026-01-09", "AAA", "buy")]
+        r = bt.run(self.sig(events), self.hist, cost_bps=0, hold_days=365, rebalance=False, slots=2)
+        self.assertEqual(r["trades"], 1)
+        self.assertTrue(any("already held" in n for n in r["notes"]))
+
+    def test_sells_after_hold_days_like_the_default(self):
+        events = [("2026-01-02", "BBB", "buy")]
+        kw = dict(cost_bps=0, hold_days=10)
+        r = bt.run(self.sig(events), self.hist, rebalance=False, slots=1, **kw)
+        full = bt.run(self.sig(events), self.hist, **kw)
+        self.assertEqual([(x["date"], x["side"]) for x in r["trade_log"]],
+                         [(x["date"], x["side"]) for x in full["trade_log"]])
+
+    def test_auto_slots_and_cli(self):
+        events = [("2026-01-02", "AAA", "buy"), ("2026-01-02", "BBB", "buy"),
+                  ("2026-01-02", "CCC", "buy")]
+        path = os.path.join(self.dir, "signals.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(self.sig(events), fh)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = bt.main(["run", path, "--history", self.hist, "--no-rebalance",
+                            "--hold-days", "30", "--cost-bps", "0", "--at", "public"])
+        self.assertEqual(code, 0)
+        text = buf.getvalue()
+        self.assertIn("each buy is 1/3 of the portfolio", text)
+        self.assertIn("6 trades", text)
+        self.assertIn("--slots auto: 3", text)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(bt.main(["run", path, "--history", self.hist, "--slots", "3"]), 2)
+
+    def test_snapshots_are_refused(self):
+        s = {"kind": "snapshots", "signals": [{"public": "2026-01-02", "actual": "2026-01-02",
+                                               "targets": {"AAA": 100}}]}
+        with self.assertRaises(bt.BacktestError):
+            bt.run(s, self.hist, rebalance=False)
+
+
 class Parsers(Tmp):
     def test_yahoo_history(self):
         doc = {"chart": {"result": [{"meta": {"gmtoffset": -14400},

@@ -44,6 +44,9 @@ python3 "${CLAUDE_SKILL_DIR}/backtest.py" prices --signals trader/backtest/signa
 python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json
 python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --cost-bps 10 --cash-pct 10
 python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --benchmark QQQ --json
+# events only: buy a slice per event and hold it whole, as a real follower would
+python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --no-rebalance --hold-days 90
+python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --no-rebalance --slots 50 --cost-bps 25
 ```
 
 ## What it reads and writes
@@ -69,6 +72,27 @@ python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --ben
   equal weight across what is held. A disclosed full sale removes it. A stock
   with no disclosed sale is sold after `--hold-days` (default 365). Options,
   exchanges and partial sales are left out, and said so.
+- **`--no-rebalance`** (events only): the default above re-weights every
+  holding to equal weight whenever a stock enters or leaves. On a busy event
+  file that is hundreds of thousands of small trades, and buying small stocks
+  after a down close and trimming them after an up close earns a paper profit
+  from closing-price noise that no real follower gets (docs/RESULTS.md,
+  section 5). With `--no-rebalance` each buy event spends one slice: the
+  portfolio's value that day, less `--cash-pct`, divided by `--slots`. The
+  stock is then held untouched until a disclosed sale or `--hold-days`, and
+  sold whole. Nothing is trimmed or topped up to make room. If the cash left
+  is under half a slice the buy is skipped; a second buy of a stock already
+  held is ignored; both are counted in the notes. So the trade count is about
+  two per buy taken, and costs stop driving the result.
+  `--slots` defaults to the number of stocks the equal-weight run holds on an
+  average day (the notes print it). That is picked with hindsight; give a
+  number you would really choose up front, and try a few. Too few slots skips
+  many buys; too many leaves cash idle when few events come.
+  **Use it** for any Form 4 or Congress file before believing a lead over SPY,
+  and always when the default run shows thousands of trades a year or a result
+  that changes sign between `--cost-bps 5` and `25`. Keep the default for 13F
+  snapshots (refused with `--no-rebalance`: a 13F is a whole target portfolio)
+  and for small event files where the two runs agree.
 - **`--at`**: `both` (default) prints the realistic run and the zero-delay
   run's return; `public` or `actual` runs one of them alone. The difference
   is the price of finding out late.
@@ -94,7 +118,7 @@ python3 "${CLAUDE_SKILL_DIR}/backtest.py" run trader/backtest/signals.json --ben
    with `--json` saved to files, then `signals-pelosi`.
 2. `prices --signals trader/backtest/signals.json`. If tickers are missing,
    say which ones; old 13Fs hold companies that no longer trade.
-3. `run` and explain it in plain words: did it beat SPY, by how much, how
+3. `run` (for events, also `run --no-rebalance` and compare) and explain it in plain words: did it beat SPY, by how much, how
    bad was the worst drop next to SPY's, what did the delay cost, and how many
    trades a year it means.
 4. Say the period. Eight quarters is two years: one market regime, not
