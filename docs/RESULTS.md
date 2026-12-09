@@ -120,6 +120,8 @@ Data: SEC Form 4 bulk files, 2020q4 to 2026q1. Open-market purchases (code P) by
 
 The stocks are mostly small companies, so IWM is the fair yardstick. Against it the strategy came out ahead in both halves, by 1.8 and 13.9 points, but it never beat SPY. 350 of the 1,504 tickers had no price history (mostly delisted, merged or bankrupt) and were dropped, which flatters the result, so most or all of the lead over IWM may be that bias. Not tested: the $100k officers-only file (its prices did not finish downloading).
 
+Per trade, the lead disappears. Of 2,703 cluster buys held 63 trading days, 1,983 have prices: they averaged -0.3 points vs IWM (46% beat it) and -0.7 vs SPY. The other 720 (27%) have no prices, mostly delisted, merged or bankrupt companies. If they returned 0%, the average falls to -0.8 points vs IWM; at -30% it falls to -8.8. They would need to average +3% each just to break even with IWM. Some were takeovers at a premium, so that is possible, but nothing here shows an edge. The portfolio's lead over IWM comes from how the equal-weight portfolio compounded over time, not from the average trade.
+
 ## Bugs real data exposed (all fixed)
 
 | found | fix |
