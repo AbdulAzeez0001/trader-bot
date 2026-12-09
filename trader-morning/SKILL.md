@@ -77,7 +77,8 @@ the brief goes on.
   touches your stocks, recent insider trades). After that it is only new.
 - Insider sales are common and mostly planned (10b5-1) or for taxes. Open
   market buys say more about what insiders think, but buying after them did
-  not beat SPY in the 2020 to 2026 test.
+  not beat SPY or small caps (IWM) in the 2020 to 2026 test, per trade or as
+  a portfolio held without rebalancing.
 - Congress trades are disclosed up to 45 days late. The track record line
   says whether that member's past trades beat SPY after the filing date,
   which is the earliest you could have copied them.

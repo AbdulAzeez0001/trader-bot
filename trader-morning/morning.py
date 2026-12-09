@@ -52,7 +52,8 @@ EARNINGS_SOON = 3  # days: flag a report this close
 RANK = {"reported": 0, "filing": 1, "earnings due": 2, "cluster": 3, "insider buy": 4, "congress": 5}
 
 INSIDER_NOTE = ("Tested 2020 to 2026: buying after insider purchases, clusters included, did not "
-                "beat SPY per trade (docs/RESULTS.md). Context, not a signal.")
+                "beat SPY per trade or as a buy-and-hold portfolio (docs/RESULTS.md). Context, "
+                "not a signal.")
 CONGRESS_NOTE = ("Tested 2024 to 2026: copying every member's buys lost to SPY; a good past record "
                  "carried forward only weakly (docs/RESULTS.md). Context, not a signal.")
 
