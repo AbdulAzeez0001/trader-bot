@@ -351,3 +351,22 @@ class FetchErrors(unittest.TestCase):
             with self.assertRaises(bt.BacktestError) as cm:
                 bt.fetch("https://query1.finance.yahoo.com/v8/finance/chart/X?a=1")
         self.assertIn("lost the connection", str(cm.exception))
+
+
+class MissingOnly(Tmp):
+    def test_missing_only_skips_short_files(self):
+        from unittest import mock
+        # a late listing: its file can never cover the full range
+        self.series("LATE", {dt.date(2026, 6, 1): 10.0, dt.date(2026, 6, 2): 11.0})
+        asked = {}
+
+        def fake(need, *a, **k):
+            asked["need"] = list(need)
+            return {}, {}, []
+
+        for extra, want in (([], ["LATE", "NEW", "SPY"]), (["--missing-only"], ["NEW", "SPY"])):
+            with mock.patch.object(bt, "fetch_histories", fake), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                bt.main(["prices", "LATE", "NEW", "--start", "2020-01-02", "--end", "2026-12-01",
+                         "--history", self.hist] + extra)
+            self.assertEqual(sorted(asked["need"]), want)

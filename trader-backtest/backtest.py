@@ -816,6 +816,9 @@ def _parser():
     p.add_argument("--feed", choices=["sip", "iex"], default="sip", help="Alpaca feed (default sip)")
     p.add_argument("--history", default="trader/history")
     p.add_argument("--refresh", action="store_true", help="download even if a file exists")
+    p.add_argument("--missing-only", action="store_true",
+                   help="download only tickers with no file yet, so a long job resumed in rounds "
+                        "does not refetch stocks that listed late or were delisted")
     p.add_argument("--offline", metavar="DIR")
 
     p = sub.add_parser("forward", help="rank strategies on one period, test the best on the next")
@@ -895,7 +898,10 @@ def _run(a):
         if not start:
             raise BacktestError("give --start or --signals")
         end = d(a.end) if a.end else _dt.date.today()
-        need = [t for t in tickers if a.refresh or not covers(a.history, t, start, end)]
+        if a.missing_only:
+            need = [t for t in tickers if a.refresh or not read_history(a.history, t)]
+        else:
+            need = [t for t in tickers if a.refresh or not covers(a.history, t, start, end)]
         if len(need) < len(tickers):
             print("%d of %d tickers already have history; downloading %d" % (
                 len(tickers) - len(need), len(tickers), len(need)), flush=True)

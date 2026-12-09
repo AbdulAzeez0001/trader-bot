@@ -236,15 +236,45 @@ def section_congress(tickers, dry_run, flags=None):
                 what += " %s options" % r["option"]["kind"]
             out.append("%s: %s, %s, %s, traded %s, filed %s" % (
                 r["ticker"], who, what, r.get("amount"), r.get("date"), report.get("filed")))
-            if (r.get("type") == "P" or "purchase" in (r.get("type_name") or "")):
+            if is_purchase(r):
                 flag(flags, r["ticker"].upper(), "a stock purchase disclosed by %s" % who, 3)
         line = sc.track_record(scores, who) if sc is not None else None
         if line:
             out.append("    " + line)
+    out += proven_buys(data.get("reports") or [], tickers, scores, sc)
     unread = [r for r in data.get("reports") or [] if not r.get("report") or r["report"].get("scanned")]
     tail = "%d new filing(s) from Congress%s; none touch your stocks." % (
         len(new), " (%d scanned or unreadable)" % len(unread) if unread else "")
     return (out or ["Congress: " + tail]) + notes
+
+
+def is_purchase(r):
+    return r.get("type") == "P" or "purchase" in (r.get("type_name") or "").lower()
+
+
+def proven_buys(reports, tickers, scores, sc):
+    """Purchases of any stock by members whose record is graded proven: a lead
+    outside the watchlist (stocks on it are listed above already)."""
+    if sc is None or not scores:
+        return []
+    out = []
+    for rep in reports:
+        report = rep.get("report") or {}
+        who = report.get("name") or (rep.get("filing") or {}).get("name")
+        m = scores.get(sc.member_key(who)) if who else None
+        if not m or m.get("grade") != "proven":
+            continue
+        buys = [r for r in report.get("rows", []) if is_purchase(r) and r.get("ticker")
+                and r["ticker"].upper() not in tickers]
+        for r in buys:
+            what = r.get("type_name") or r.get("type")
+            if r.get("option"):
+                what += " %s options" % r["option"]["kind"]
+            out.append("PROVEN MEMBER BUY: %s, %s %s, %s, traded %s, filed %s (not on your watchlist)" % (
+                who, what, r["ticker"].upper(), r.get("amount"), r.get("date"), report.get("filed")))
+        if buys:
+            out.append("    " + sc.track_record(scores, who) + " A lead to research, not a signal to copy.")
+    return out
 
 
 def section_earnings(tickers, today, flags=None):

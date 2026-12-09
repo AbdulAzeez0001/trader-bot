@@ -423,3 +423,28 @@ class SaleNote(unittest.TestCase):
         self.assertIn("planned 10b5-1", mo.sale_note({"code": "S", "planned": True}))
         self.assertEqual(mo.sale_note({"code": "S", "planned": False}), "")
         self.assertEqual(mo.sale_note({"code": "P", "tax_sale": True}), "")
+
+
+class ProvenBuys(unittest.TestCase):
+    def test_purchases_by_proven_members_only(self):
+        sc = load("trader-pelosi", "score")
+        scores = {sc.member_key("Sen. Good Trader"): {
+                      "grade": "proven", "trades": 40, "filings": 12, "mean_excess_pct": 2.5,
+                      "hit_rate_pct": 60.0, "t_stat": 2.3},
+                  sc.member_key("Hon. Lucky Guess"): {
+                      "grade": "promising", "trades": 9, "filings": 6, "mean_excess_pct": 9.0,
+                      "hit_rate_pct": 70.0, "t_stat": 1.5}}
+        rows = [{"ticker": "XOM", "type": "P", "type_name": "purchase", "amount": "$1,001 - $15,000",
+                 "date": "2026-12-01"},
+                {"ticker": "NVDA", "type": "P", "type_name": "purchase", "amount": "$1,001 - $15,000",
+                 "date": "2026-12-01"},
+                {"ticker": "CVX", "type": "S", "type_name": "sale", "amount": "$1,001 - $15,000",
+                 "date": "2026-12-01"}]
+        reports = [{"report": {"name": "Sen. Good Trader", "filed": "2026-12-08", "rows": rows}},
+                   {"report": {"name": "Hon. Lucky Guess", "filed": "2026-12-08", "rows": rows}}]
+        out = mo.proven_buys(reports, ["NVDA"], scores, sc)
+        self.assertEqual(len(out), 2)  # XOM only: NVDA is on the watchlist, CVX is a sale
+        self.assertIn("PROVEN MEMBER BUY: Sen. Good Trader, purchase XOM", out[0])
+        self.assertIn("Track record: PROVEN", out[1])
+        self.assertNotIn("Lucky", " ".join(out))
+        self.assertEqual(mo.proven_buys(reports, ["NVDA"], None, sc), [])

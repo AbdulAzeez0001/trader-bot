@@ -50,7 +50,7 @@ Sections, each from the skill that owns it:
 | Earnings | `trader-analyst` facts `--next-earnings` | always: estimated next report per stock; SOON within 3 days |
 | News and filings | `trader-news` | 8-Ks first, then up to 4 headlines per stock |
 | Insider trades | `trader-copycat` form4 watch | open-market buys and sells; planned 10b5-1 sales and automatic tax sales marked; cluster buys |
-| Congress | `trader-pelosi` ptr new | trades in your stocks, with the member's track record from `score.py` |
+| Congress | `trader-pelosi` ptr new, senate new | trades in your stocks, with the member's track record from `score.py`; plus any purchase, in any stock, by a member graded proven |
 | X | `trader-x` ask and scan | only if `XAI_API_KEY` is set: see below |
 
 **Flags.** A stock stands out when it has a cluster of insider buys, an
