@@ -168,6 +168,14 @@ def section_news(tickers, dry_run, flags=None):
     return out
 
 
+def sale_note(r):
+    if r["code"] != "S":
+        return ""
+    if r.get("tax_sale"):
+        return " (automatic sale to pay tax on vested shares, not the insider's choice)"
+    return " (planned 10b5-1)" if r.get("planned") else ""
+
+
 def section_insiders(tickers, dry_run, flags=None):
     _, data, err = run_tool("form4", ["watch"] + tickers + ["--json"] +
                             (["--dry-run"] if dry_run else []))
@@ -182,7 +190,7 @@ def section_insiders(tickers, dry_run, flags=None):
             out.append("%s: %s (%s) %s $%s on %s%s" % (
                 item["ticker"], r["insider"], r["role"], verb,
                 "{:,.0f}".format(r["value"]) if r.get("value") else "?", r["date"],
-                " (planned 10b5-1)" if r["code"] == "S" and r.get("planned") else ""))
+                sale_note(r)))
         for c in item.get("clusters") or []:
             flag(flags, item["ticker"], "%d insiders buying shares within days of each other" % len(c["insiders"]), 0)
             out.append("%s: CLUSTER BUY, %d insiders bought $%s between %s and %s" % (

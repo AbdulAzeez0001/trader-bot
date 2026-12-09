@@ -131,6 +131,12 @@ class Cli(unittest.TestCase):
         # only sourced catalysts are remembered
         self.assertEqual(len(st["last"]["EXRB"]["catalysts"]), 2)
 
+    def test_ask_is_a_baseline_for_the_next_scan(self):
+        self.run_cli("ask", "EXRB")
+        _, scan = self.run_cli("scan", "EXRB")
+        self.assertNotIn("first look", scan)
+        self.assertIn("Nothing new on X for EXRB", scan)
+
     def test_change_detection(self):
         prev = {"sentiment": "neutral", "volume": "normal", "catalysts": [{"claim": "Old news"}]}
         now = {"sentiment": "bearish", "volume": "unusual",

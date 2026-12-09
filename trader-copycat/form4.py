@@ -140,6 +140,12 @@ def role_of(rel):
     return ", ".join(parts) or "Insider"
 
 
+# A footnote saying the shares were sold to pay the tax on vesting stock: the
+# company sold them automatically, the insider decided nothing.
+TAX_SALE = re.compile(r"tax[- ]withholding|withh[eo]ld\w*\s.{0,80}\btax|"
+                      r"(satisfy|cover|pay)\w*\s.{0,60}\btax|sell[- ]to[- ]cover", re.I | re.S)
+
+
 def parse_form4(data):
     """A Form 4 XML -> {issuer, owners, trades, derivative_rows, planned}."""
     try:
@@ -180,7 +186,8 @@ def parse_form4(data):
                "value": round(shares * price, 2) if shares and price else None,
                "acquired": side == "A", "owned_after": after,
                "direct": (_text(t, "ownershipNature/directOrIndirectOwnership") or "D") == "D",
-               "planned": plan_box or bool(re.search(r"10b5-?1", fn, re.I))}
+               "planned": plan_box or bool(re.search(r"10b5-?1", fn, re.I)),
+               "tax_sale": code == "S" and bool(TAX_SALE.search(fn))}
         if shares and after is not None:
             before = after - shares if side == "A" else after + shares
             row["stake_change_pct"] = round(100.0 * (after - before) / before, 1) if before > 0 else None
@@ -263,7 +270,7 @@ def company_trades(fetcher, cik, since=None, limit=40, notes=None):
 def market_only(rows, include_planned_sales=True):
     out = [r for r in rows if r["code"] in MARKET]
     if not include_planned_sales:
-        out = [r for r in out if not (r["code"] == "S" and r["planned"])]
+        out = [r for r in out if not (r["code"] == "S" and (r["planned"] or r.get("tax_sale")))]
     return out
 
 
@@ -281,7 +288,7 @@ def summarize(rows):
         else:
             s["sold"] += v
             s["sells"] += 1
-            if r["planned"]:
+            if r["planned"] or r.get("tax_sale"):
                 s["planned_sold"] += v
     return sorted(by.values(), key=lambda s: -(s["bought"] + s["sold"]))
 
@@ -519,7 +526,9 @@ def _money(v):
 def describe(r):
     verb = {"P": "BOUGHT", "S": "SOLD"}.get(r["code"], r["what"])
     extra = []
-    if r["code"] == "S" and r["planned"]:
+    if r["code"] == "S" and r.get("tax_sale"):
+        extra.append("automatic sale to pay tax on vested shares")
+    elif r["code"] == "S" and r["planned"]:
         extra.append("planned 10b5-1 sale")
     if r.get("stake_change_pct") is not None and r["code"] in MARKET:
         extra.append("stake %+.1f%%" % r["stake_change_pct"])

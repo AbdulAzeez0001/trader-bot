@@ -414,3 +414,12 @@ class Sync(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SaleNote(unittest.TestCase):
+    def test_tax_sale_note(self):
+        r = {"code": "S", "planned": False, "tax_sale": True}
+        self.assertIn("automatic sale to pay tax", mo.sale_note(r))
+        self.assertIn("planned 10b5-1", mo.sale_note({"code": "S", "planned": True}))
+        self.assertEqual(mo.sale_note({"code": "S", "planned": False}), "")
+        self.assertEqual(mo.sale_note({"code": "P", "tax_sale": True}), "")

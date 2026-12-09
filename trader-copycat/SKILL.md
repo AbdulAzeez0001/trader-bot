@@ -137,7 +137,9 @@ How to read it, and how to tell the user:
   how much, and how much it grew their stake.
 - **Sales (code S) are weak.** Insiders sell for taxes, houses and
   diversification. A sale marked "planned 10b5-1" was scheduled months before:
-  say so, and do not call it a warning.
+  say so, and do not call it a warning. A sale marked "automatic sale to pay
+  tax on vested shares" was made by the company when stock vested (a footnote
+  says so, though the code is S): the insider chose nothing.
 - **Grants, option exercises, tax withholding and gifts** (A, M, F, G and
   the rest) are pay and paperwork. They are hidden unless `--all`.
 - **CLUSTER BUY**: three or more different insiders buying in the open

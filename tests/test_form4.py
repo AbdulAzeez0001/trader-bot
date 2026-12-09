@@ -55,6 +55,22 @@ class Parse(unittest.TestCase):
         self.assertTrue(t["planned"])
         self.assertEqual(t["stake_change_pct"], -10.0)
 
+    def test_tax_withholding_sale_found_in_footnote(self):
+        base = xml("0009999010-26-000005").replace(b"<aff10b5One>1</aff10b5One>", b"<aff10b5One>0</aff10b5One>")
+        tesla = (b"Pursuant to the issuer's equity plan, these shares were automatically withheld "
+                 b"and sold by the issuer to satisfy the reporting person's tax withholding "
+                 b"obligations related to the vesting of restricted stock units.")
+        t = f4.parse_form4(base.replace(b"Sold under a Rule 10b5-1 trading plan adopted on May 1, 2026.", tesla))["trades"][0]
+        self.assertTrue(t["tax_sale"])
+        self.assertFalse(t["planned"])
+        self.assertIn("automatic sale to pay tax", f4.describe(dict(t, insider="X", role="CFO",
+                                                                  ticker="EXRB", filed="2026-12-08")))
+        self.assertEqual(f4.market_only([dict(t, insider="X", role="CFO")], include_planned_sales=False), [])
+        for text in (b"Sold under a Rule 10b5-1 trading plan adopted on May 1, 2026.",
+                     b"Sold to diversify holdings; the reporting person paid the tax separately."):
+            t = f4.parse_form4(base.replace(b"Sold under a Rule 10b5-1 trading plan adopted on May 1, 2026.", text))["trades"][0]
+            self.assertFalse(t["tax_sale"], text)
+
     def test_grant_without_price_and_tax_withholding(self):
         doc = f4.parse_form4(xml("0009999010-26-000006"))
         self.assertEqual([t["code"] for t in doc["trades"]], ["A", "F"])

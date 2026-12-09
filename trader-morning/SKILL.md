@@ -49,7 +49,7 @@ Sections, each from the skill that owns it:
 | Price alerts | `trader-alerts` check | only if `trader/alerts.json` has rules |
 | Earnings | `trader-analyst` facts `--next-earnings` | always: estimated next report per stock; SOON within 3 days |
 | News and filings | `trader-news` | 8-Ks first, then up to 4 headlines per stock |
-| Insider trades | `trader-copycat` form4 watch | open-market buys and sells; planned 10b5-1 sales marked; cluster buys |
+| Insider trades | `trader-copycat` form4 watch | open-market buys and sells; planned 10b5-1 sales and automatic tax sales marked; cluster buys |
 | Congress | `trader-pelosi` ptr new | trades in your stocks, with the member's track record from `score.py` |
 | X | `trader-x` ask and scan | only if `XAI_API_KEY` is set: see below |
 

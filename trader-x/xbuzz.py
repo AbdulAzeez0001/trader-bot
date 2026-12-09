@@ -417,7 +417,7 @@ def _run(a):
         add_spend(state, day, r["cost_usd"])
         r["changes"] = changes(state.get("last", {}).get(n), r)
         reports.append(r)
-    if a.cmd == "scan" and not a.dry_run:
+    if not getattr(a, "dry_run", False):  # a focused ask is a baseline too
         for r in reports:
             remember(state, r)
     save_state(a.state, state)

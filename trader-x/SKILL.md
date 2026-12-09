@@ -61,7 +61,8 @@ python3 "${CLAUDE_SKILL_DIR}/xbuzz.py" spend                       # cost by day
 - **Rumor by default**: anything Grok does not call news or opinion is a
   rumor.
 - **scan** speaks only on: the mood flipping, chatter rising to busy or
-  unusual, or a new sourced catalyst. `--dry-run` does not remember the scan.
+  unusual, or a new sourced catalyst. A focused `ask` also counts as the last
+  look, so the next scan compares with it. `--dry-run` does not remember.
 - **Budget**: `--budget-usd` a day (default $1.00). Past it, tickers are
   skipped and said so. Every answer shows its own cost.
 
